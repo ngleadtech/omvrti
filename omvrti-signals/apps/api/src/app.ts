@@ -1,0 +1,177 @@
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import cors from "@fastify/cors";
+import jwt from "@fastify/jwt";
+import rateLimit from "@fastify/rate-limit";
+import fastifyStatic from "@fastify/static";
+import Fastify, { type FastifyRequest } from "fastify";
+import { AppError, captureItem, connectSignal, disconnectSignal, listItems, listSignals } from "./core.js";
+import type { Db } from "./db.js";
+import { hashPassword, hashToken, verifyPassword } from "./security.js";
+
+const MAX_USERS = 100;
+
+const credentials = {
+  type: "object",
+  required: ["email", "password"],
+  properties: {
+    email: { type: "string", pattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", maxLength: 200 },
+    password: { type: "string", minLength: 10, maxLength: 200 },
+  },
+};
+
+const note = {
+  type: "object",
+  required: ["text"],
+  properties: {
+    text: { type: "string", minLength: 1, maxLength: 5000 },
+    title: { type: "string", maxLength: 200 },
+    id: { type: "string", maxLength: 200 },
+    occurredAt: { type: "string", format: "date-time" },
+  },
+};
+
+type Note = { text: string; title?: string; id?: string; occurredAt?: string };
+const toItem = (n: Note) => ({
+  kind: "voice_note",
+  sourceId: n.id,
+  title: n.title || "Voice note",
+  snippet: n.text,
+  occurredAt: n.occurredAt,
+});
+
+export interface Options {
+  db: Db;
+  jwtSecret: string;
+  corsOrigins?: string[];
+  logger?: boolean;
+  trustProxyHops?: number;
+}
+
+export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false, trustProxyHops = 0 }: Options) {
+  const app = Fastify({ logger, bodyLimit: 64 * 1024, trustProxy: (_address: string, hop: number) => hop < trustProxyHops });
+  await app.register(cors, { origin: corsOrigins });
+  await app.register(jwt, { secret: jwtSecret, sign: { expiresIn: "7d" } });
+  await app.register(rateLimit, { max: 300, timeWindow: "1 minute" });
+
+  // Lets Microsoft Teams show the web app in a tab, and blocks other framing.
+  app.addHook("onSend", async (_req, reply) => {
+    reply.header(
+      "content-security-policy",
+      "frame-ancestors 'self' https://teams.microsoft.com https://*.teams.microsoft.com https://*.cloud.microsoft",
+    );
+    reply.header("x-content-type-options", "nosniff");
+  });
+
+  const userId = async (req: FastifyRequest) => {
+    try {
+      const { sub } = await req.jwtVerify<{ sub: string }>();
+      const [user] = await db.query("select id from users where id = $1", [sub]);
+      if (user) return sub;
+    } catch {
+      // fall through to the 401 below
+    }
+    throw new AppError(401, "Please sign in");
+  };
+
+  const authLimit = { rateLimit: { max: 10, timeWindow: "1 minute" } };
+  const session = (id: string) => ({ token: app.jwt.sign({ sub: id }) });
+
+  app.post<{ Body: { email: string; password: string } }>(
+    "/api/auth/register",
+    { schema: { body: credentials }, config: authLimit },
+    async (req, reply) => {
+      const email = req.body.email.toLowerCase();
+      const passwordHash = await hashPassword(req.body.password);
+      const id = await db.tx(async (query) => {
+        // Serializes sign-ups so the user cap holds under concurrent requests.
+        await query("select pg_advisory_xact_lock(1)");
+        const [{ count }] = await query<{ count: number }>("select count(*)::int as count from users");
+        if (count >= MAX_USERS) throw new AppError(403, "This MVP is full (100 users)");
+        const [user] = await query<{ id: string }>(
+          `insert into users (email, password_hash) values ($1, $2)
+           on conflict (email) do nothing returning id`,
+          [email, passwordHash],
+        );
+        if (!user) throw new AppError(409, "That email is already registered");
+        return user.id;
+      });
+      return reply.code(201).send(session(id));
+    },
+  );
+
+  app.post<{ Body: { email: string; password: string } }>(
+    "/api/auth/login",
+    { schema: { body: credentials }, config: authLimit },
+    async (req) => {
+      const [user] = await db.query<{ id: string; password_hash: string }>(
+        "select id, password_hash from users where email = $1",
+        [req.body.email.toLowerCase()],
+      );
+      if (!user || !(await verifyPassword(req.body.password, user.password_hash))) {
+        throw new AppError(401, "Wrong email or password");
+      }
+      return session(user.id);
+    },
+  );
+
+  app.get("/api/signals", async (req) => listSignals(db, await userId(req)));
+
+  app.post<{ Params: { id: string } }>("/api/signals/:id/connect", async (req) =>
+    connectSignal(db, await userId(req), req.params.id),
+  );
+
+  app.post<{ Params: { id: string }; Body: { deleteData?: boolean } }>(
+    "/api/signals/:id/disconnect",
+    {
+      schema: { body: { type: "object", properties: { deleteData: { type: "boolean" } } } },
+    },
+    async (req) => disconnectSignal(db, await userId(req), req.params.id, req.body.deleteData ?? false),
+  );
+
+  // A note typed or dictated inside the signed-in app.
+  app.post<{ Params: { id: string }; Body: Note }>(
+    "/api/signals/:id/notes",
+    { schema: { body: note } },
+    async (req, reply) => {
+      const user = await userId(req);
+      if (!["apple_siri", "android_voice"].includes(req.params.id)) {
+        throw new AppError(404, "That signal does not take notes");
+      }
+      return reply.code(201).send(await captureItem(db, user, req.params.id, toItem(req.body)));
+    },
+  );
+
+  // For an Apple Shortcut or a device: authenticates with the connection's own token.
+  app.post<{ Body: Note }>("/api/ingest", { schema: { body: note } }, async (req, reply) => {
+    const token = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
+    const [connection] = await db.query<{ user_id: string; signal: string }>(
+      "select user_id, signal from connections where ingest_token_hash = $1 and status = 'connected'",
+      [hashToken(token)],
+    );
+    if (!connection) throw new AppError(401, "Invalid or disconnected token");
+    return reply.code(201).send(await captureItem(db, connection.user_id, connection.signal, toItem(req.body)));
+  });
+
+  app.get<{ Querystring: { limit?: number; cursor?: string } }>(
+    "/api/items",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          properties: {
+            limit: { type: "integer", minimum: 1, maximum: 100 },
+            cursor: { type: "string" },
+          },
+        },
+      },
+    },
+    async (req) => listItems(db, await userId(req), req.query.limit ?? 50, req.query.cursor),
+  );
+
+  // Serves the built web app, so one HTTPS address covers mobile web and the Teams tab.
+  const webDist = fileURLToPath(new URL("../../web/dist", import.meta.url));
+  if (existsSync(webDist)) await app.register(fastifyStatic, { root: webDist });
+
+  return app;
+}
