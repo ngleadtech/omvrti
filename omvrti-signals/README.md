@@ -27,7 +27,8 @@ Checks: `npm test` and `npm run typecheck`. To test against a PostgreSQL server,
 | Google Calendar | Built: checks every 30 seconds. Tested against a simulated Google only |
 | Outlook email, Outlook Calendar | Built: checks every 30 seconds. Tested against a simulated Microsoft only |
 | Slack | Built (needs HTTPS): polls every 30 seconds. Tested against a simulated Slack only |
-| Teams, Apple Mail | Not built |
+| Teams chat | Built (needs HTTPS and a work account): one-to-one and group chats. Tested against a simulated Microsoft only |
+| Apple Mail | Not built |
 | Android call log, native Siri command | Not built (need native code) |
 | Teams tab | Built; not yet run inside a real Teams |
 | MCP server for Glean | Built and tested with an MCP client; not yet connected to Glean |
@@ -44,7 +45,11 @@ On another host: build with `npm ci --include=dev && npm run build`, start with 
 
 For Slack, create an app in your own workspace and add these **User Token Scopes**: `channels:history, groups:history, im:history, mpim:history, channels:read, groups:read, im:read, mpim:read, users:read`.
 
-## Microsoft Teams
+## Teams chat
+
+Uses the same Microsoft app registration as Outlook, with the delegated Graph permissions `Chat.Read` and `User.Read`. Sign in with a work or school account; personal accounts have no chat access. It is offered only when the server has a public HTTPS address, because Microsoft calls `/api/webhooks/teams` when a message arrives. Microsoft allows polling Teams only once a day, so this connector does not poll.
+
+## Microsoft Teams tab
 
 `npm run teams -- https://your-app.example.com` writes `dist/omvrti-teams.zip`. In Teams: **Apps > Manage your apps > Upload an app > Upload a custom app** (custom app upload must be allowed by the tenant). The same screens run as a personal tab. Provider sign-in opens in the browser, because those pages refuse to load inside a tab.
 
@@ -81,6 +86,7 @@ Not set up yet: `npx cap add ios`, then register the `ai.omvrti.signals` URL sch
 - `apps/api/src/connectors/oauth.ts` - sign-in, token refresh and polling shared by connectors
 - `apps/api/src/connectors/google.ts` - Google Calendar
 - `apps/api/src/connectors/microsoft.ts` - Outlook mail and calendar
+- `apps/api/src/connectors/teams.ts` - Teams chats, pushed by Microsoft
 - `apps/api/src/connectors/slack.ts` - Slack messages
 - `apps/api/src/signals.ts` - the eight signals
 - `apps/api/src/db.ts` - schema and database access
@@ -104,6 +110,7 @@ Not set up yet: `npx cap add ios`, then register the `ai.omvrti.signals` URL sch
 - Outlook mail covers new messages in the Inbox from the last day onward. Only subject, sender and a short preview are stored.
 - Outlook Calendar covers the next 180 days.
 - Slack thread replies, edits and deletions are not captured.
+- Teams channel posts, edits and deletions are not captured. If the host sleeps (Render's free plan), messages can arrive late.
 - Disconnecting Outlook erases the stored token. To withdraw consent too, remove the app in your Microsoft account.
 - Google sign-in expires after 7 days while the Google app is in Testing; the app then shows "Reconnect needed".
 - Sign-in from the Android app has not been run on a device. iOS is not set up.

@@ -6,7 +6,8 @@ import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyRequest } from "fastify";
 import { AppError, captureItem, disconnect, listItems, listSignals, startConnect } from "./core.js";
-import { startedInApp, type OAuthConnector } from "./connectors/oauth.js";
+import { signalInState, startedInApp, type OAuthConnector } from "./connectors/oauth.js";
+import { TeamsChat, type Notification } from "./connectors/teams.js";
 import type { Db } from "./db.js";
 import { registerMcp } from "./mcp.js";
 import { hashPassword, hashToken, verifyPassword } from "./security.js";
@@ -177,11 +178,28 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
     },
     async (req) => {
       const user = await userId(req);
-      const connector = connectors.find((c) => c.provider === req.params.provider);
+      // Outlook and Teams share Microsoft's sign-in, so the signal picks between them.
+      const ofProvider = connectors.filter((c) => c.provider === req.params.provider);
+      const connector = ofProvider.find((c) => c.signals.includes(signalInState(req.body.state))) ?? ofProvider[0];
       if (!connector) throw new AppError(409, "That sign-in is not set up on the server yet");
       return connector.complete(user, req.body.code, req.body.state);
     },
   );
+
+  // Microsoft calls this for Teams chat: once to check the address, then for each new message.
+  const teams = connectors.find((c) => c instanceof TeamsChat);
+  if (teams) {
+    app.post<{ Querystring: { validationToken?: string }; Body: { value?: Notification[] } }>(
+      "/api/webhooks/teams",
+      { config: { rateLimit: { max: 3000, timeWindow: "1 minute" } } },
+      async (req, reply) => {
+        const { validationToken } = req.query;
+        if (validationToken !== undefined) return reply.type("text/plain; charset=utf-8").send(validationToken);
+        teams.notify(Array.isArray(req.body?.value) ? req.body.value.filter(Boolean) : []);
+        return reply.code(202).send();
+      },
+    );
+  }
 
   app.post<{ Params: { id: string }; Body: { deleteData?: boolean } }>(
     "/api/signals/:id/disconnect",

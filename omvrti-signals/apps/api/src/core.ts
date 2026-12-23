@@ -58,7 +58,7 @@ export async function disconnectSignal(db: Db, userId: string, signalId: string,
   if (!findSignal(signalId)) throw new AppError(404, "Unknown signal");
   await db.query(
     `update connections set status = 'disconnected', ingest_token_hash = null,
-       encrypted_token = null, sync_cursor = null, updated_at = now()
+       encrypted_token = null, sync_cursor = null, subscription_id = null, expires_at = null, updated_at = now()
      where user_id = $1 and signal = $2`,
     [userId, signalId],
   );

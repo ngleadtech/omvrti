@@ -4,6 +4,7 @@ import { buildApp } from "./app.js";
 import { GoogleCalendar } from "./connectors/google.js";
 import { MicrosoftOutlook } from "./connectors/microsoft.js";
 import { SlackMessages } from "./connectors/slack.js";
+import { TeamsChat } from "./connectors/teams.js";
 import type { OAuthConfig, OAuthConnector } from "./connectors/oauth.js";
 import { openDb } from "./db.js";
 
@@ -44,6 +45,10 @@ const googleConfig = oauthConfig("google");
 if (googleConfig) connectors.push(new GoogleCalendar(db, googleConfig));
 const microsoftConfig = oauthConfig("microsoft");
 if (microsoftConfig) connectors.push(new MicrosoftOutlook(db, microsoftConfig));
+// Teams chat needs Microsoft to reach this server, so it is offered only on a public HTTPS address.
+if (microsoftConfig && publicUrl.startsWith("https://")) {
+  connectors.push(new TeamsChat(db, microsoftConfig, `${publicUrl}/api/webhooks/teams`));
+}
 const slackConfig = oauthConfig("slack");
 if (slackConfig) connectors.push(new SlackMessages(db, slackConfig));
 

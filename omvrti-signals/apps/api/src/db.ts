@@ -10,7 +10,8 @@ export interface Db {
   close(): Promise<void>;
 }
 
-// subscription_id and expires_at are for push notifications, which are not used yet.
+// subscription_id and expires_at hold the Teams notification subscription.
+// (Outlook Calendar also uses expires_at, for when to start a new date range.)
 const SCHEMA = `
 create table if not exists users (
   id uuid primary key default gen_random_uuid(),

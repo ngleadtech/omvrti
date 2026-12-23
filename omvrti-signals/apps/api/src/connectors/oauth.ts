@@ -20,18 +20,23 @@ export type Connection = {
   encrypted_token: string;
   sync_cursor: string | null;
   expires_at: string | Date | null;
+  subscription_id?: string | null;
 };
 
-/**
- * Whether a sign-in was started in the phone app. This only picks where the browser returns,
- * so it is read without checking the signature; `complete` does the real check.
- */
-export function startedInApp(state = ""): boolean {
+/** Reads the sign-in state without checking it, to route the callback; `complete` does the real check. */
+function peek(state: string): { s?: string; app?: boolean } {
   try {
-    return JSON.parse(Buffer.from(state.split(".")[0], "base64url").toString()).app === true;
+    return JSON.parse(Buffer.from(state.split(".")[0], "base64url").toString()) ?? {};
   } catch {
-    return false;
+    return {};
   }
+}
+
+export const signalInState = (state = "") => peek(state).s ?? "";
+
+/** Whether a sign-in was started in the phone app, which decides where the browser returns. */
+export function startedInApp(state = ""): boolean {
+  return peek(state).app === true;
 }
 
 export abstract class OAuthConnector {
@@ -97,7 +102,8 @@ export abstract class OAuthConnector {
       `insert into connections (user_id, signal, status, encrypted_token)
        values ($1, $2, 'connected', $3)
        on conflict (user_id, signal) do update
-       set status = 'connected', encrypted_token = $3, sync_cursor = null, updated_at = now()
+       set status = 'connected', encrypted_token = $3, sync_cursor = null, subscription_id = null,
+         expires_at = null, updated_at = now()
        returning id`,
       [userId, signal, encrypt(result.secret, this.config.key, userId)],
     );
@@ -142,7 +148,7 @@ export abstract class OAuthConnector {
     this.running.add(connectionId);
     try {
       const [connection] = await this.db.query<Connection>(
-        `select id, user_id, signal, encrypted_token, sync_cursor, expires_at from connections
+        `select id, user_id, signal, encrypted_token, sync_cursor, expires_at, subscription_id from connections
          where id = $1 and status = 'connected'`,
         [connectionId],
       );
@@ -154,7 +160,7 @@ export abstract class OAuthConnector {
     }
   }
 
-  /** Polling stands in for push notifications, which need a public HTTPS address. */
+  /** Runs on a timer. Connectors that must not poll (Teams) do nothing until something is due. */
   async syncAll(onError: (error: unknown) => void) {
     for (const signal of this.signals) {
       const rows = await this.db.query<{ id: string }>(
