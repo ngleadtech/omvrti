@@ -3,6 +3,7 @@ import { Browser } from "@capacitor/browser";
 import { Capacitor } from "@capacitor/core";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, API_URL, setToken, signedIn } from "./api";
+import { inTeams, openFromTeams } from "./teams";
 
 type Signal = { id: string; name: string; category: string; available: boolean; provider?: string; status: string };
 type Item = {
@@ -80,6 +81,7 @@ function Auth({ onDone }: { onDone: () => void }) {
           <input name="password" type="password" minLength={10} required
             autoComplete={mode === "login" ? "current-password" : "new-password"} />
         </label>
+        {sessionStorage.getItem("oauth-return") && <p>Sign in to finish connecting your account.</p>}
         {error && <p className="error">{error}</p>}
         <button>{mode === "login" ? "Sign in" : "Create account"}</button>
       </form>
@@ -142,6 +144,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
       {error && <p className="error">{error}</p>}
       {tab === "signals" &&
         signals.map((s) => <SignalCard key={s.id} signal={s} onChange={refresh} />)}
+      {tab === "signals" && <AssistantCard />}
       {tab === "feed" && items.length === 0 && <p className="muted">Nothing captured yet.</p>}
       {tab === "feed" &&
         items.map((i) => (
@@ -159,6 +162,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
 function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Promise<void> }) {
   const [ingestToken, setIngestToken] = useState("");
   const [leaving, setLeaving] = useState(false);
+  const [inBrowser, setInBrowser] = useState(false);
   const [error, setError] = useState("");
   const connected = signal.status === "connected";
   const expired = signal.status === "needs_reconnect";
@@ -181,7 +185,10 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
       if (!result.authUrl) setIngestToken(result.ingestToken);
       // Google refuses to sign in inside an app's own screen, so use the phone's browser.
       else if (app) await Browser.open({ url: result.authUrl });
-      else location.assign(result.authUrl);
+      else if (inTeams) {
+        await openFromTeams(result.authUrl);
+        setInBrowser(true);
+      } else location.assign(result.authUrl);
     });
   const disconnect = (deleteData: boolean) =>
     run(async () => {
@@ -217,6 +224,9 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
           <button className="link" onClick={() => setLeaving(false)}>Cancel</button>
         </div>
       )}
+      {inBrowser && !connected && (
+        <p className="muted">Finish in your browser, signing in with this same Omvrti account.</p>
+      )}
       {connected && takesNotes && (
         <form onSubmit={addNote} className="row">
           <input name="text" placeholder="Type or dictate a note" aria-label="Note" maxLength={5000} required />
@@ -230,6 +240,40 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
           <code>Authorization: Bearer {ingestToken}</code>
         </details>
       )}
+      {error && <p className="error">{error}</p>}
+    </section>
+  );
+}
+
+/** Lets Glean or another AI assistant use this account through the MCP server. */
+function AssistantCard() {
+  const [key, setKey] = useState("");
+  const [expiresAt, setExpiresAt] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  const call = useCallback(async (path: string, body?: object) => {
+    try {
+      const result = await api<{ key?: string; expiresAt: string | null }>(path, body);
+      setKey(result.key ?? "");
+      setExpiresAt(result.expiresAt);
+      setError("");
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, []);
+  useEffect(() => void call("/assistant-key"), [call]);
+
+  return (
+    <section className="card">
+      <strong>Glean and other AI assistants</strong>
+      <p>Server address: <code>{API_URL || location.origin}/mcp</code></p>
+      <small>{expiresAt ? `A key is active until ${new Date(expiresAt).toLocaleDateString()}` : "No key yet"}</small>
+      {key && <p>Copy this key now, as it is shown once:<br /><code>{key}</code></p>}
+      <div className="row">
+        <button onClick={() => call("/assistant-key", {})}>{expiresAt ? "Replace key" : "Create key"}</button>
+        {expiresAt && <button onClick={() => call("/assistant-key/revoke", {})}>Revoke key</button>}
+      </div>
+      <small>Anyone with the key can read your captured items and connect or disconnect signals.</small>
       {error && <p className="error">{error}</p>}
     </section>
   );

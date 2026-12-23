@@ -5,11 +5,11 @@ import jwt from "@fastify/jwt";
 import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyRequest } from "fastify";
-import { AppError, captureItem, connectSignal, disconnectSignal, listItems, listSignals } from "./core.js";
+import { AppError, captureItem, disconnect, listItems, listSignals, startConnect } from "./core.js";
 import { startedInApp, type OAuthConnector } from "./connectors/oauth.js";
 import type { Db } from "./db.js";
+import { registerMcp } from "./mcp.js";
 import { hashPassword, hashToken, verifyPassword } from "./security.js";
-import { findSignal } from "./signals.js";
 
 const MAX_USERS = 100;
 /** The phone app's own link scheme, registered in its Android manifest. */
@@ -127,22 +127,14 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
     },
   );
 
-  const connectorFor = (signal: string) => connectors.find((c) => c.signals.includes(signal));
-
   app.get("/api/signals", async (req) =>
     listSignals(db, await userId(req), connectors.flatMap((c) => c.signals)),
   );
 
   app.post<{ Params: { id: string } }>("/api/signals/:id/connect", async (req) => {
     const user = await userId(req);
-    const signal = req.params.id;
-    const connector = connectorFor(signal);
-    if (connector) {
-      const fromApp = (req.body as { app?: boolean } | undefined)?.app === true;
-      return { authUrl: connector.authUrl(user, signal, fromApp) };
-    }
-    if (findSignal(signal)?.provider) throw new AppError(409, "That sign-in is not set up on the server yet");
-    return connectSignal(db, user, signal);
+    const fromApp = (req.body as { app?: boolean } | undefined)?.app === true;
+    return startConnect(db, connectors, user, req.params.id, fromApp);
   });
 
   // The provider redirects the browser here. The code is handed to the web app, which
@@ -198,8 +190,7 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
     },
     async (req) => {
       const user = await userId(req);
-      await connectorFor(req.params.id)?.revoke(user, req.params.id);
-      return disconnectSignal(db, user, req.params.id, req.body.deleteData ?? false);
+      return disconnect(db, connectors, user, req.params.id, req.body.deleteData ?? false);
     },
   );
 
@@ -242,6 +233,8 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
     },
     async (req) => listItems(db, await userId(req), req.query.limit ?? 50, req.query.cursor),
   );
+
+  registerMcp(app, { db, connectors, appUrl, signedInUser: userId });
 
   // Serves the built web app, so one HTTPS address covers mobile web and the Teams tab.
   const webDist = fileURLToPath(new URL("../../web/dist", import.meta.url));

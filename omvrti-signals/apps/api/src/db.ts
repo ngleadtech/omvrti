@@ -46,6 +46,11 @@ create table if not exists items (
 );
 alter table items add column if not exists starts_at timestamptz;
 create index if not exists items_feed on items (user_id, occurred_at desc, id desc);
+create table if not exists assistant_keys (
+  user_id uuid primary key references users(id) on delete cascade,
+  token_hash text not null unique,
+  created_at timestamptz not null default now()
+);
 create table if not exists audit_log (
   id bigserial primary key,
   user_id uuid not null references users(id) on delete cascade,

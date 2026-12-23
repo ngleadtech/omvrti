@@ -29,7 +29,8 @@ Checks: `npm test` and `npm run typecheck`. To test against a PostgreSQL server,
 | Slack | Built (needs HTTPS): polls every 30 seconds. Tested against a simulated Slack only |
 | Teams, Apple Mail | Not built |
 | Android call log, native Siri command | Not built (need native code) |
-| Teams tab, MCP server for Glean | Not built |
+| Teams tab | Built; not yet run inside a real Teams |
+| MCP server for Glean | Built and tested with an MCP client; not yet connected to Glean |
 
 ## Deploy (one HTTPS address for API and web)
 
@@ -42,6 +43,18 @@ On Render: **New > Blueprint**, pick this repository (set **Blueprint Path** to 
 On another host: build with `npm ci --include=dev && npm run build`, start with `npm start`, and set the variables in `.env.example`. The server creates its tables on start.
 
 For Slack, create an app in your own workspace and add these **User Token Scopes**: `channels:history, groups:history, im:history, mpim:history, channels:read, groups:read, im:read, mpim:read, users:read`.
+
+## Microsoft Teams
+
+`npm run teams -- https://your-app.example.com` writes `dist/omvrti-teams.zip`. In Teams: **Apps > Manage your apps > Upload an app > Upload a custom app** (custom app upload must be allowed by the tenant). The same screens run as a personal tab. Provider sign-in opens in the browser, because those pages refuse to load inside a tab.
+
+## Glean and other AI assistants
+
+The API includes an MCP server at `/mcp` (Streamable HTTP). In the app, create a key, then add the server to the assistant with that key as `Authorization: Bearer <key>`. Tools: `list_signals`, `search_captured_items`, `connect_signal`, `disconnect_signal`.
+
+In Glean an administrator adds it under **Platform > Tools** as an MCP server using **API Key** authentication. That key belongs to one person, so everyone using that Glean server sees that person's data: acceptable for a demonstration only. Production needs OAuth, so that each Glean user signs in as themselves.
+
+Without Glean, try it with `npx @modelcontextprotocol/inspector`.
 
 ## Android
 

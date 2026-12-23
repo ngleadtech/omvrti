@@ -1,6 +1,7 @@
 // Shared business logic. The REST API uses it now; the MCP server for Glean
 // should call these same functions. Every query is scoped to one user.
 import { randomUUID } from "node:crypto";
+import type { OAuthConnector } from "./connectors/oauth.js";
 import type { Db } from "./db.js";
 import { hashToken, newIngestToken } from "./security.js";
 import { findSignal, SIGNALS } from "./signals.js";
@@ -72,6 +73,34 @@ export async function disconnectSignal(db: Db, userId: string, signalId: string,
   return { status: "disconnected" };
 }
 
+const connectorFor = (connectors: OAuthConnector[], signalId: string) =>
+  connectors.find((c) => c.signals.includes(signalId));
+
+/** Connects a voice signal at once, or returns the provider's sign-in link. */
+export async function startConnect(
+  db: Db,
+  connectors: OAuthConnector[],
+  userId: string,
+  signalId: string,
+  fromApp = false,
+) {
+  const connector = connectorFor(connectors, signalId);
+  if (connector) return { authUrl: connector.authUrl(userId, signalId, fromApp) };
+  if (findSignal(signalId)?.provider) throw new AppError(409, "That sign-in is not set up on the server yet");
+  return connectSignal(db, userId, signalId);
+}
+
+export async function disconnect(
+  db: Db,
+  connectors: OAuthConnector[],
+  userId: string,
+  signalId: string,
+  deleteData: boolean,
+) {
+  await connectorFor(connectors, signalId)?.revoke(userId, signalId);
+  return disconnectSignal(db, userId, signalId, deleteData);
+}
+
 /** The one path by which any connector stores data. Repeated source IDs are ignored unless `update` is set. */
 export async function captureItem(
   db: Db,
@@ -109,18 +138,35 @@ export async function captureItem(
   return { stored: rows.length === 1 };
 }
 
-export async function listItems(db: Db, userId: string, limit: number, cursor?: string) {
+export async function listItems(
+  db: Db,
+  userId: string,
+  limit: number,
+  cursor?: string,
+  filter: { query?: string; signal?: string } = {},
+) {
   const [time, id] = cursor?.split("|") ?? [];
   if (cursor && (Number.isNaN(Date.parse(time)) || !/^[0-9a-f-]{36}$/i.test(id ?? ""))) {
     throw new AppError(400, "Invalid cursor");
   }
+  const params: unknown[] = [userId, limit];
+  const add = (value: unknown) => `$${params.push(value)}`;
+  const where = ["i.user_id = $1"];
+  if (cursor) where.push(`(i.occurred_at, i.id) < (${add(time)}, ${add(id)})`);
+  if (filter.signal) where.push(`c.signal = ${add(filter.signal)}`);
+  if (filter.query) {
+    // % and _ in the search text are matched literally.
+    const like = add(`%${filter.query.replace(/[\\%_]/g, "\\$&")}%`);
+    where.push(`(i.title ilike ${like} or i.snippet ilike ${like})`);
+  }
+
   const rows = await db.query<any>(
     `select i.id, c.signal, i.kind, i.occurred_at, i.starts_at, i.title, i.snippet
      from items i join connections c on c.id = i.connection_id
-     where i.user_id = $1 ${cursor ? "and (i.occurred_at, i.id) < ($3, $4)" : ""}
+     where ${where.join(" and ")}
      order by i.occurred_at desc, i.id desc
      limit $2`,
-    cursor ? [userId, limit, time, id] : [userId, limit],
+    params,
   );
   const last = rows.at(-1);
   return {

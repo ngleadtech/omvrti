@@ -14,6 +14,7 @@
     "build": "npm run build -w apps/web",
     "start": "npm run start -w apps/api",
     "test": "npm test -w apps/api",
-    "typecheck": "npm run typecheck -w apps/api && npm run typecheck -w apps/web"
+    "typecheck": "npm run typecheck -w apps/api && npm run typecheck -w apps/web",
+    "teams": "node scripts/teams-package.mjs"
   }
 }
