@@ -11,12 +11,14 @@ const ms = {
   issued: 0,
   requests: [] as URL[],
   pages: [] as { status?: number; body: object }[],
+  refuse: "",
 };
 
 const fakeFetch = (async (input: string | URL, init?: RequestInit) => {
   const url = new URL(input);
   if (url.host === "login.microsoftonline.com") {
     const form = init!.body as URLSearchParams;
+    if (ms.refuse) return Response.json({ error: "invalid_client", error_description: ms.refuse }, { status: 401 });
     if (form.get("refresh_token")) ms.refreshTokensSeen.push(form.get("refresh_token")!);
     const scope = form.get("scope")!.replace("offline_access ", "");
     // expires_in 0 forces a refresh on every sync.
@@ -140,6 +142,17 @@ test("Outlook Calendar: single, repeating, all-day, cancelled and removed events
   await db.query("update connections set expires_at = now() - interval '1 day' where signal = 'outlook_calendar'");
   await syncAll();
   assert.ok(ms.requests.at(-1)!.searchParams.has("startDateTime"));
+});
+
+test("a refused sign-in shows Microsoft's reason and stores nothing", async () => {
+  const token = await register("p@example.com");
+  ms.refuse = "AADSTS7000215: Invalid client secret provided.\r\nTrace ID: 123";
+  const res = await connect(token, "outlook_email");
+  ms.refuse = "";
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.json().message, "Microsoft sign-in did not complete: AADSTS7000215: Invalid client secret provided.");
+  const signals = (await call("GET", "/api/signals", token)).json();
+  assert.equal(signals.find((s: any) => s.id === "outlook_email").status, "disconnected");
 });
 
 test("a signal without server credentials says so", async () => {

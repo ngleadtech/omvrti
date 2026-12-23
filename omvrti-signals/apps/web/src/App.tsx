@@ -24,7 +24,8 @@ async function finishSignIn(): Promise<string> {
   if (!saved) return "";
   sessionStorage.removeItem("oauth-return");
   const result = new URLSearchParams(saved);
-  if (result.has("error")) return "The account was not connected.";
+  const code = result.get("error");
+  if (code) return `The account was not connected (${code.replace(/[^a-z_]/gi, "").slice(0, 40)}).`;
   try {
     const { warning } = await api(`/oauth/${result.get("oauth")}/complete`, {
       code: result.get("code"),

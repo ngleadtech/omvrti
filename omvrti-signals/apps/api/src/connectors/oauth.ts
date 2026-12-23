@@ -80,7 +80,11 @@ export abstract class OAuthConnector {
       ...this.tokenParams(signal),
     });
     if (status !== 200 || !body.refresh_token) {
-      throw new AppError(400, `${this.label} sign-in did not complete. Please try connecting again.`);
+      // The provider's first line names the cause (wrong secret, wrong redirect address, and so on).
+      const reason = String(body.error_description ?? body.error ?? "no refresh token returned")
+        .split(/\r?\n/)[0]
+        .slice(0, 250);
+      throw new AppError(400, `${this.label} sign-in did not complete: ${reason}`);
     }
     if (!this.granted(signal, String(body.scope))) {
       throw new AppError(400, "The access this signal needs was not granted. Connect again and allow it.");
