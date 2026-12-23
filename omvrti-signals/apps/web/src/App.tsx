@@ -2,7 +2,39 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, API_URL, setToken, signedIn } from "./api";
 
 type Signal = { id: string; name: string; category: string; available: boolean; status: string };
-type Item = { id: string; signal: string; occurred_at: string; title: string; snippet: string };
+type Item = {
+  id: string;
+  signal: string;
+  occurred_at: string;
+  starts_at: string | null;
+  title: string;
+  snippet: string;
+};
+
+// Google sends the browser back with the result in the address's #fragment.
+// Keep it until the user is signed in, and take it out of the address bar.
+const returned = new URLSearchParams(location.hash.slice(1));
+if (returned.has("google_code") || returned.has("google_error")) {
+  sessionStorage.setItem("google-return", returned.toString());
+  history.replaceState(null, "", location.pathname);
+}
+
+async function finishGoogle(): Promise<string> {
+  const saved = sessionStorage.getItem("google-return");
+  if (!saved) return "";
+  sessionStorage.removeItem("google-return");
+  const result = new URLSearchParams(saved);
+  if (result.has("google_error")) return "Google Calendar was not connected.";
+  try {
+    const { warning } = await api("/oauth/google/complete", {
+      code: result.get("google_code"),
+      state: result.get("google_state"),
+    });
+    return warning ?? "";
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
 
 export function App() {
   const [user, setUser] = useState(signedIn());
@@ -56,6 +88,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
   const [signals, setSignals] = useState<Signal[]>([]);
   const [items, setItems] = useState<Item[]>([]);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
   const refresh = useCallback(async () => {
     try {
@@ -70,7 +103,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
 
   // Near real time for the MVP: check for new items every 5 seconds.
   useEffect(() => {
-    void refresh();
+    void finishGoogle().then((message) => (setNotice(message), refresh()));
     const timer = setInterval(refresh, 5000);
     return () => clearInterval(timer);
   }, [refresh]);
@@ -87,6 +120,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
         <button aria-pressed={tab === "signals"} onClick={() => setTab("signals")}>Signals</button>
         <button aria-pressed={tab === "feed"} onClick={() => setTab("feed")}>Captured ({items.length})</button>
       </nav>
+      {notice && <p className="error">{notice}</p>}
       {error && <p className="error">{error}</p>}
       {tab === "signals" &&
         signals.map((s) => <SignalCard key={s.id} signal={s} onChange={refresh} />)}
@@ -95,7 +129,8 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
         items.map((i) => (
           <article key={i.id} className="card">
             <strong>{i.title}</strong>
-            <p>{i.snippet}</p>
+            {i.starts_at && <p>Starts {new Date(i.starts_at).toLocaleString()}</p>}
+            {i.snippet && <p>{i.snippet}</p>}
             <small>{name(i.signal)} · {new Date(i.occurred_at).toLocaleString()}</small>
           </article>
         ))}
@@ -108,6 +143,8 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState("");
   const connected = signal.status === "connected";
+  const expired = signal.status === "needs_reconnect";
+  const takesNotes = ["apple_siri", "android_voice"].includes(signal.id);
 
   async function run(action: () => Promise<unknown>) {
     try {
@@ -120,7 +157,11 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
   }
 
   const connect = () =>
-    run(async () => setIngestToken((await api(`/signals/${signal.id}/connect`, {})).ingestToken));
+    run(async () => {
+      const result = await api(`/signals/${signal.id}/connect`, {});
+      if (result.authUrl) location.assign(result.authUrl);
+      else setIngestToken(result.ingestToken);
+    });
   const disconnect = (deleteData: boolean) =>
     run(async () => {
       await api(`/signals/${signal.id}/disconnect`, { deleteData });
@@ -143,10 +184,10 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
       <div className="row">
         <div>
           <strong>{signal.name}</strong>
-          <small>{signal.category} · {!signal.available ? "Coming next" : connected ? "Connected" : "Not connected"}</small>
+          <small>{signal.category} · {!signal.available ? "Coming next" : connected ? "Connected" : expired ? "Reconnect needed" : "Not connected"}</small>
         </div>
-        {signal.available && !connected && <button onClick={connect}>Connect</button>}
-        {connected && !leaving && <button onClick={() => setLeaving(true)}>Disconnect</button>}
+        {signal.available && !connected && <button onClick={connect}>{expired ? "Reconnect" : "Connect"}</button>}
+        {(connected || expired) && !leaving && <button onClick={() => setLeaving(true)}>Disconnect</button>}
       </div>
       {leaving && (
         <div className="row">
@@ -155,7 +196,7 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
           <button className="link" onClick={() => setLeaving(false)}>Cancel</button>
         </div>
       )}
-      {connected && (
+      {connected && takesNotes && (
         <form onSubmit={addNote} className="row">
           <input name="text" placeholder="Type or dictate a note" aria-label="Note" maxLength={5000} required />
           <button>Save</button>

@@ -10,8 +10,7 @@ export interface Db {
   close(): Promise<void>;
 }
 
-// encrypted_token, sync_cursor, subscription_id and expires_at are unused until
-// the OAuth connectors (Google, Microsoft, Slack) are added.
+// subscription_id and expires_at are for push notifications, which are not used yet.
 const SCHEMA = `
 create table if not exists users (
   id uuid primary key default gen_random_uuid(),
@@ -45,6 +44,7 @@ create table if not exists items (
   raw jsonb,
   unique (connection_id, source_id)
 );
+alter table items add column if not exists starts_at timestamptz;
 create index if not exists items_feed on items (user_id, occurred_at desc, id desc);
 create table if not exists audit_log (
   id bigserial primary key,

@@ -6,6 +6,7 @@ import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyRequest } from "fastify";
 import { AppError, captureItem, connectSignal, disconnectSignal, listItems, listSignals } from "./core.js";
+import type { GoogleCalendar } from "./connectors/google.js";
 import type { Db } from "./db.js";
 import { hashPassword, hashToken, verifyPassword } from "./security.js";
 
@@ -46,10 +47,17 @@ export interface Options {
   corsOrigins?: string[];
   logger?: boolean;
   trustProxyHops?: number;
+  google?: GoogleCalendar;
+  /** Where the browser returns after a provider sign-in. */
+  appUrl?: string;
 }
 
-export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false, trustProxyHops = 0 }: Options) {
-  const app = Fastify({ logger, bodyLimit: 64 * 1024, trustProxy: (_address: string, hop: number) => hop < trustProxyHops });
+export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false, trustProxyHops = 0, google, appUrl = "" }: Options) {
+  const app = Fastify({
+    // Query strings can carry sign-in codes, so they are kept out of the logs.
+    logger: logger && {
+      serializers: { req: (r: { method: string; url: string }) => ({ method: r.method, url: r.url.split("?")[0] }) },
+    }, bodyLimit: 64 * 1024, trustProxy: (_address: string, hop: number) => hop < trustProxyHops });
   await app.register(cors, { origin: corsOrigins });
   await app.register(jwt, { secret: jwtSecret, sign: { expiresIn: "7d" } });
   await app.register(rateLimit, { max: 300, timeWindow: "1 minute" });
@@ -115,10 +123,46 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
     },
   );
 
-  app.get("/api/signals", async (req) => listSignals(db, await userId(req)));
+  app.get("/api/signals", async (req) =>
+    listSignals(db, await userId(req), google ? ["google_calendar"] : []),
+  );
 
-  app.post<{ Params: { id: string } }>("/api/signals/:id/connect", async (req) =>
-    connectSignal(db, await userId(req), req.params.id),
+  app.post<{ Params: { id: string } }>("/api/signals/:id/connect", async (req) => {
+    const user = await userId(req);
+    if (req.params.id !== "google_calendar") return connectSignal(db, user, req.params.id);
+    if (!google) throw new AppError(409, "Google is not set up on the server yet");
+    return { authUrl: google.authUrl(user) };
+  });
+
+  // Google redirects the browser here. The code is handed to the web app, which
+  // finishes the connection with the user's own sign-in (see GoogleCalendar.complete).
+  app.get<{ Querystring: { code?: string; state?: string; error?: string } }>(
+    "/api/oauth/google/callback",
+    async (req, reply) => {
+      const { code, state, error } = req.query;
+      const fragment = new URLSearchParams(
+        code && state ? { google_code: code, google_state: state } : { google_error: error ?? "failed" },
+      );
+      return reply.header("referrer-policy", "no-referrer").redirect(`${appUrl}/#${fragment}`);
+    },
+  );
+
+  app.post<{ Body: { code: string; state: string } }>(
+    "/api/oauth/google/complete",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["code", "state"],
+          properties: { code: { type: "string" }, state: { type: "string" } },
+        },
+      },
+    },
+    async (req) => {
+      const user = await userId(req);
+      if (!google) throw new AppError(409, "Google is not set up on the server yet");
+      return google.complete(user, req.body.code, req.body.state);
+    },
   );
 
   app.post<{ Params: { id: string }; Body: { deleteData?: boolean } }>(
@@ -126,7 +170,11 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
     {
       schema: { body: { type: "object", properties: { deleteData: { type: "boolean" } } } },
     },
-    async (req) => disconnectSignal(db, await userId(req), req.params.id, req.body.deleteData ?? false),
+    async (req) => {
+      const user = await userId(req);
+      if (req.params.id === "google_calendar") await google?.revoke(user);
+      return disconnectSignal(db, user, req.params.id, req.body.deleteData ?? false);
+    },
   );
 
   // A note typed or dictated inside the signed-in app.
