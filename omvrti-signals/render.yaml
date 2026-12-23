@@ -1,0 +1,43 @@
+# Render reads this file to create the app and its database in one step (New > Blueprint).
+databases:
+  - name: omvrti-db
+    plan: free # expires 30 days after creation
+    region: oregon
+services:
+  - type: web
+    name: omvrti-signals
+    runtime: node
+    plan: free # sleeps after 15 idle minutes; choose a paid plan for continuous capture
+    region: oregon
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: CORS_ORIGINS
+        value: capacitor://localhost,https://localhost
+      - key: DATABASE_URL
+        fromDatabase:
+          name: omvrti-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: TOKEN_ENCRYPTION_KEY
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: MICROSOFT_CLIENT_ID
+        sync: false
+      - key: MICROSOFT_CLIENT_SECRET
+        sync: false
+      - key: SLACK_CLIENT_ID
+        sync: false
+      - key: SLACK_CLIENT_SECRET
+        sync: false

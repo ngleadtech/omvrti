@@ -58,6 +58,8 @@ create table if not exists audit_log (
 export async function openDb(databaseUrl?: string, dataDir?: string): Promise<Db> {
   if (databaseUrl) {
     const pool = new pg.Pool({ connectionString: databaseUrl });
+    // A dropped idle connection (database restart, maintenance) must not stop the server.
+    pool.on("error", (error) => console.error("Database connection lost:", error.message));
     await pool.query(SCHEMA);
     return {
       query: async (sql, params) => (await pool.query(sql, params)).rows,

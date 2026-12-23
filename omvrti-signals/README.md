@@ -26,17 +26,22 @@ Checks: `npm test` and `npm run typecheck`. To test against a PostgreSQL server,
 | Apple Siri, Android voice notes | Typed or dictated in the app, or posted to `/api/ingest` |
 | Google Calendar | Built: checks every 30 seconds. Tested against a simulated Google only |
 | Outlook email, Outlook Calendar | Built: checks every 30 seconds. Tested against a simulated Microsoft only |
-| Slack, Teams, Apple Mail | Not built |
+| Slack | Built (needs HTTPS): polls every 30 seconds. Tested against a simulated Slack only |
+| Teams, Apple Mail | Not built |
 | Android call log, native Siri command | Not built (need native code) |
 | Teams tab, MCP server for Glean | Not built |
 
 ## Deploy (one HTTPS address for API and web)
 
-- Build command: `npm ci --include=dev && npm run build`
-- Start command: `npm start`
-- Environment: see `.env.example`. These are read from the host's settings, not from a `.env` file.
+On Render: **New > Blueprint**, pick this repository, and fill in the values it asks for. `render.yaml` creates the web service and PostgreSQL database. Then add these redirect addresses at each provider, replacing the host with yours:
 
-The server creates its tables on start.
+- `https://<host>/api/oauth/google/callback`
+- `https://<host>/api/oauth/microsoft/callback`
+- `https://<host>/api/oauth/slack/callback`
+
+On another host: build with `npm ci --include=dev && npm run build`, start with `npm start`, and set the variables in `.env.example`. The server creates its tables on start.
+
+For Slack, create an app in your own workspace and add these **User Token Scopes**: `channels:history, groups:history, im:history, mpim:history, channels:read, groups:read, im:read, mpim:read, users:read`.
 
 ## iOS and Android
 
@@ -57,6 +62,7 @@ npx cap open ios       # or: npx cap open android
 - `apps/api/src/connectors/oauth.ts` - sign-in, token refresh and polling shared by connectors
 - `apps/api/src/connectors/google.ts` - Google Calendar
 - `apps/api/src/connectors/microsoft.ts` - Outlook mail and calendar
+- `apps/api/src/connectors/slack.ts` - Slack messages
 - `apps/api/src/signals.ts` - the eight signals
 - `apps/api/src/db.ts` - schema and database access
 - `apps/web/src` - React screens
@@ -78,6 +84,7 @@ npx cap open ios       # or: npx cap open android
 - Connectors poll; push notifications need a public HTTPS address.
 - Outlook mail covers new messages in the Inbox from the last day onward. Only subject, sender and a short preview are stored.
 - Outlook Calendar covers the next 180 days.
+- Slack thread replies, edits and deletions are not captured.
 - Disconnecting Outlook erases the stored token. To withdraw consent too, remove the app in your Microsoft account.
 - Google sign-in expires after 7 days while the Google app is in Testing; the app then shows "Reconnect needed".
 - Google sign-in from the iOS and Android builds is not tested and will need a deep link to return to the app.

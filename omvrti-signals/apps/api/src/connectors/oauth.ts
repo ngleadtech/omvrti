@@ -24,7 +24,7 @@ export type Connection = {
 
 export abstract class OAuthConnector {
   /** Used in the callback address: /api/oauth/<provider>/callback */
-  abstract readonly provider: "google" | "microsoft";
+  abstract readonly provider: "google" | "microsoft" | "slack";
   abstract readonly label: string;
   abstract readonly signals: readonly string[];
   protected abstract readonly authEndpoint: string;
@@ -73,20 +73,11 @@ export abstract class OAuthConnector {
    */
   async complete(userId: string, code: string, state: string) {
     const signal = this.checkState(userId, state);
-    const { status, body } = await this.token({
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: this.config.redirectUri,
-      ...this.tokenParams(signal),
-    });
-    if (status !== 200 || !body.refresh_token) {
-      // The provider's first line names the cause (wrong secret, wrong redirect address, and so on).
-      const reason = String(body.error_description ?? body.error ?? "no refresh token returned")
-        .split(/\r?\n/)[0]
-        .slice(0, 250);
-      throw new AppError(400, `${this.label} sign-in did not complete: ${reason}`);
+    const result = await this.exchange(signal, code);
+    if ("error" in result) {
+      throw new AppError(400, `${this.label} sign-in did not complete: ${result.error}`);
     }
-    if (!this.granted(signal, String(body.scope))) {
+    if (!this.granted(signal, result.scope)) {
       throw new AppError(400, "The access this signal needs was not granted. Connect again and allow it.");
     }
 
@@ -96,7 +87,7 @@ export abstract class OAuthConnector {
        on conflict (user_id, signal) do update
        set status = 'connected', encrypted_token = $3, sync_cursor = null, updated_at = now()
        returning id`,
-      [userId, signal, encrypt(body.refresh_token, this.config.key, userId)],
+      [userId, signal, encrypt(result.secret, this.config.key, userId)],
     );
     await audit(this.db, userId, `connect:${signal}`);
 
@@ -106,6 +97,32 @@ export abstract class OAuthConnector {
     } catch (error) {
       return { status: "connected", warning: `Connected, but the first sync failed: ${(error as Error).message}` };
     }
+  }
+
+  /** Trades the sign-in code for the long-lived secret that gets stored. */
+  protected async exchange(signal: string, code: string): Promise<{ secret: string; scope: string } | { error: string }> {
+    const { status, body } = await this.token({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: this.config.redirectUri,
+      ...this.tokenParams(signal),
+    });
+    if (status !== 200 || !body.refresh_token) {
+      // The provider's first line names the cause (wrong secret, wrong redirect address, and so on).
+      const error = String(body.error_description ?? body.error ?? "no refresh token returned")
+        .split(/\r?\n/)[0]
+        .slice(0, 250);
+      return { error };
+    }
+    return { secret: body.refresh_token, scope: String(body.scope) };
+  }
+
+  protected async needsReconnect(connection: Connection) {
+    await this.db.query(
+      `update connections set status = 'needs_reconnect', encrypted_token = null
+       where id = $1 and encrypted_token = $2`,
+      [connection.id, connection.encrypted_token],
+    );
   }
 
   async sync(connectionId: string) {
@@ -178,7 +195,7 @@ export abstract class OAuthConnector {
     return { ok: res.ok, status: res.status, body: (await res.json().catch(() => ({}))) as any };
   }
 
-  private async accessToken(connection: Connection): Promise<string | null> {
+  protected async accessToken(connection: Connection): Promise<string | null> {
     const cached = this.accessTokens.get(connection.id);
     if (cached && cached.from === connection.encrypted_token && cached.expires > Date.now()) {
       return cached.value;
@@ -190,11 +207,7 @@ export abstract class OAuthConnector {
     });
     if (body.error === "invalid_grant") {
       // Revoked or expired.
-      await this.db.query(
-        `update connections set status = 'needs_reconnect', encrypted_token = null
-         where id = $1 and encrypted_token = $2`,
-        [connection.id, connection.encrypted_token],
-      );
+      await this.needsReconnect(connection);
       return null;
     }
     if (status !== 200) throw new Error(`${this.label} token request failed (${body.error ?? status})`);
@@ -217,7 +230,7 @@ export abstract class OAuthConnector {
     return body.access_token;
   }
 
-  private async token(fields: Record<string, string>) {
+  protected async token(fields: Record<string, string>) {
     const res = await this.http(this.tokenEndpoint, {
       method: "POST",
       body: new URLSearchParams({

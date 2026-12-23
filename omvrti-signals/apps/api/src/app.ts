@@ -146,7 +146,7 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
     "/api/oauth/:provider/callback",
     async (req, reply) => {
       const { provider } = req.params;
-      if (!["google", "microsoft"].includes(provider)) throw new AppError(404, "Unknown provider");
+      if (!["google", "microsoft", "slack"].includes(provider)) throw new AppError(404, "Unknown provider");
       const { code, state, error } = req.query;
       const fragment = new URLSearchParams({
         oauth: provider,

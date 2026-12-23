@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { buildApp } from "./app.js";
 import { GoogleCalendar } from "./connectors/google.js";
 import { MicrosoftOutlook } from "./connectors/microsoft.js";
+import { SlackMessages } from "./connectors/slack.js";
 import type { OAuthConfig, OAuthConnector } from "./connectors/oauth.js";
 import { openDb } from "./db.js";
 
@@ -18,11 +19,11 @@ if (env.NODE_ENV === "production" && (!env.JWT_SECRET || env.JWT_SECRET.length <
 }
 
 const db = await openDb(env.DATABASE_URL, fileURLToPath(new URL("../.data", import.meta.url)));
-const publicUrl = env.PUBLIC_URL || `http://localhost:${env.PORT || 3000}`;
+const publicUrl = env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || `http://localhost:${env.PORT || 3000}`;
 const appUrl = env.APP_URL || (env.NODE_ENV === "production" ? publicUrl : "http://localhost:5173");
 
 // A provider is switched on by putting its client ID and secret in the environment.
-function oauthConfig(provider: "google" | "microsoft"): OAuthConfig | undefined {
+function oauthConfig(provider: "google" | "microsoft" | "slack"): OAuthConfig | undefined {
   const prefix = provider.toUpperCase();
   const clientId = env[`${prefix}_CLIENT_ID`];
   if (!clientId) return undefined;
@@ -43,6 +44,8 @@ const googleConfig = oauthConfig("google");
 if (googleConfig) connectors.push(new GoogleCalendar(db, googleConfig));
 const microsoftConfig = oauthConfig("microsoft");
 if (microsoftConfig) connectors.push(new MicrosoftOutlook(db, microsoftConfig));
+const slackConfig = oauthConfig("slack");
+if (slackConfig) connectors.push(new SlackMessages(db, slackConfig));
 
 const app = await buildApp({
   connectors,
