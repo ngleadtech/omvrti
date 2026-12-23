@@ -46,6 +46,14 @@ create table if not exists items (
   unique (connection_id, source_id)
 );
 alter table items add column if not exists starts_at timestamptz;
+-- Full email text. Adding the column also makes Outlook mail read its past day again.
+do $$ begin
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = current_schema() and table_name = 'items' and column_name = 'body') then
+    alter table items add column body text;
+    update connections set sync_cursor = null where signal = 'outlook_email';
+  end if;
+end $$;
 create index if not exists items_feed on items (user_id, occurred_at desc, id desc);
 create table if not exists assistant_keys (
   user_id uuid primary key references users(id) on delete cascade,

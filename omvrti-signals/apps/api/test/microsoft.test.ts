@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { buildApp } from "../src/app.js";
-import { MicrosoftOutlook } from "../src/connectors/microsoft.js";
+import { emailText, MicrosoftOutlook } from "../src/connectors/microsoft.js";
 import { openDb, type Db } from "../src/db.js";
 
 const GRAPH = "https://graph.microsoft.com/v1.0/me";
@@ -59,7 +59,7 @@ const syncAll = () => connector.syncAll((error) => assert.fail(String(error)));
 test("Outlook email: pages, new mail, token replacement, expired cursor", async () => {
   const token = await register("m@example.com");
   const mail = (id: string, subject: string) => ({
-    id, subject, receivedDateTime: new Date().toISOString(), bodyPreview: "preview",
+    id, subject, receivedDateTime: new Date().toISOString(), bodyPreview: "preview", body: { contentType: "text", content: `${subject}: the whole message\r\nwith a second line` },
     from: { emailAddress: { name: "Asha" } },
   });
   ms.pages = [
@@ -71,6 +71,17 @@ test("Outlook email: pages, new mail, token replacement, expired cursor", async 
   assert.equal(ms.requests[0].searchParams.get("changeType"), "created");
   assert.equal((await feed(token)).length, 2);
   assert.equal((await feed(token))[0].snippet, "Asha · preview");
+
+  // The list leaves the full text out; one item returns it, to its owner only.
+  assert.ok(ms.requests[0].searchParams.get("$select")!.split(",").includes("body"));
+  const [newest] = await feed(token);
+  assert.equal(newest.has_body, true);
+  assert.equal(newest.body, undefined);
+  const full = (await call("GET", `/api/items/${newest.id}`, token)).json();
+  assert.match(full.body, /the whole message\r\nwith a second line$/);
+  const stranger = await register("m2@example.com");
+  assert.equal((await call("GET", `/api/items/${newest.id}`, stranger)).statusCode, 404);
+  assert.equal((await call("GET", "/api/items/not-an-id", token)).statusCode, 404);
 
   ms.pages = [{ body: { value: [mail("m2", "Second"), { id: "m1", "@removed": {} }], "@odata.deltaLink": `${GRAPH}/delta?t=2` } }];
   await syncAll();
@@ -160,4 +171,9 @@ test("a signal without server credentials says so", async () => {
   const res = await call("POST", "/api/signals/google_calendar/connect", token);
   assert.equal(res.statusCode, 409);
   assert.match(res.json().message, /not set up/);
+});
+
+test("an HTML email body is reduced to its words", () => {
+  const html = "<html><head><title>x</title></head><style>p{color:red}</style><!-- note --><p>Gate &amp; seat</p><div>12A<br>Boarding 9:00</div></html>";
+  assert.equal(emailText({ contentType: "html", content: html }), "Gate & seat\n12A\nBoarding 9:00");
 });

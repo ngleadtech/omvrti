@@ -14,6 +14,28 @@ function read(): string | null {
 
 export const signedIn = () => token !== null;
 
+/** Holds a provider sign-in result until the user is signed in. Works with storage blocked. */
+const RETURN_KEY = "oauth-return";
+let held: string | null = null;
+export const oauthReturn = {
+  get(): string | null {
+    try {
+      return sessionStorage.getItem(RETURN_KEY) ?? held;
+    } catch {
+      return held;
+    }
+  },
+  set(value: string | null) {
+    held = value;
+    try {
+      if (value) sessionStorage.setItem(RETURN_KEY, value);
+      else sessionStorage.removeItem(RETURN_KEY);
+    } catch {
+      // Blocked inside some iframes, such as a Teams tab in a private window.
+    }
+  },
+};
+
 export function setToken(value: string | null) {
   token = value;
   try {

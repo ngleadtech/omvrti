@@ -17,9 +17,13 @@ export interface NewItem {
   kind: string;
   title: string;
   snippet?: string;
+  /** Full text, kept for email only. */
+  body?: string;
   occurredAt?: string;
   startsAt?: string;
 }
+
+const MAX_BODY = 100_000;
 
 export const audit = (db: Db, userId: string, action: string) =>
   db.query("insert into audit_log (user_id, action) values ($1, $2)", [userId, action]);
@@ -116,11 +120,11 @@ export async function captureItem(
   if (!connection) throw new AppError(409, "That signal is not connected");
 
   const rows = await db.query(
-    `insert into items (user_id, connection_id, source_id, kind, occurred_at, title, snippet, starts_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8)
+    `insert into items (user_id, connection_id, source_id, kind, occurred_at, title, snippet, starts_at, body)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      on conflict (connection_id, source_id) ${
        update
-         ? "do update set title = excluded.title, snippet = excluded.snippet, occurred_at = excluded.occurred_at, starts_at = excluded.starts_at"
+         ? "do update set title = excluded.title, snippet = excluded.snippet, occurred_at = excluded.occurred_at, starts_at = excluded.starts_at, body = excluded.body"
          : "do nothing"
      }
      returning id`,
@@ -133,6 +137,8 @@ export async function captureItem(
       item.title.slice(0, 200),
       (item.snippet ?? "").slice(0, 500),
       item.startsAt ? new Date(item.startsAt) : null,
+      // PostgreSQL text cannot hold NUL characters; the cap guards against enormous messages.
+      item.body?.replaceAll("\u0000", "").slice(0, MAX_BODY) || null,
     ],
   );
   return { stored: rows.length === 1 };
@@ -157,11 +163,11 @@ export async function listItems(
   if (filter.query) {
     // % and _ in the search text are matched literally.
     const like = add(`%${filter.query.replace(/[\\%_]/g, "\\$&")}%`);
-    where.push(`(i.title ilike ${like} or i.snippet ilike ${like})`);
+    where.push(`(i.title ilike ${like} or i.snippet ilike ${like} or i.body ilike ${like})`);
   }
 
   const rows = await db.query<any>(
-    `select i.id, c.signal, i.kind, i.occurred_at, i.starts_at, i.title, i.snippet
+    `select i.id, c.signal, i.kind, i.occurred_at, i.starts_at, i.title, i.snippet, i.body is not null as has_body
      from items i join connections c on c.id = i.connection_id
      where ${where.join(" and ")}
      order by i.occurred_at desc, i.id desc
@@ -173,4 +179,18 @@ export async function listItems(
     items: rows,
     nextCursor: rows.length === limit ? `${new Date(last.occurred_at).toISOString()}|${last.id}` : null,
   };
+}
+
+/** One item with its full text. The list leaves bodies out to stay small. */
+export async function getItem(db: Db, userId: string, itemId: string) {
+  const [item] = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(itemId)
+    ? await db.query(
+        `select i.id, c.signal, i.kind, i.occurred_at, i.starts_at, i.title, i.snippet, i.body
+         from items i join connections c on c.id = i.connection_id
+         where i.id = $1 and i.user_id = $2`,
+        [itemId, userId],
+      )
+    : [];
+  if (!item) throw new AppError(404, "That item was not found");
+  return item;
 }

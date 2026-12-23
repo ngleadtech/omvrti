@@ -1,6 +1,6 @@
 # Omvrti Signals
 
-First slice of the MVP: accounts (up to 100), connect and disconnect, a captured-items feed, and voice notes as the first working signal.
+An MVP that captures calendar events, email, messages and voice notes into one database: accounts (up to 100), connect and disconnect, and a captured-items feed, in the browser, in Microsoft Teams and through an AI assistant.
 
 ## Run it (Node 20.19 or newer)
 
@@ -21,17 +21,24 @@ Checks: `npm test` and `npm run typecheck`. To test against a PostgreSQL server,
 
 ## Status
 
-| Signal | State |
-| --- | --- |
-| Apple Siri, Android voice notes | Typed or dictated in the app, or posted to `/api/ingest` |
-| Google Calendar | Built: checks every 30 seconds. Tested against a simulated Google only |
-| Outlook email, Outlook Calendar | Built: checks every 30 seconds. Tested against a simulated Microsoft only |
-| Slack | Built (needs HTTPS): polls every 30 seconds. Tested against a simulated Slack only |
-| Teams chat | Built (needs HTTPS and a work account): one-to-one and group chats. Tested against a simulated Microsoft only |
-| Apple Mail | Not built |
-| Android call log, native Siri command | Not built (need native code) |
-| Teams tab | Built; not yet run inside a real Teams |
-| MCP server for Glean | Built and tested with an MCP client; not yet connected to Glean |
+"Works" means confirmed by hand on the deployed site. "Simulator only" means automated tests pass against a stand-in for the provider.
+
+| Signal or surface | How | State |
+| --- | --- | --- |
+| Google Calendar | Checked every 30 seconds | Works |
+| Outlook email, Outlook Calendar | Checked every 30 seconds; email keeps the full text | Works; full text not yet tried live |
+| Slack | Checked every 30 seconds | Works |
+| Microsoft Teams chat | Microsoft notifies the server | Simulator only |
+| Apple Siri, Android voice notes (substitutes) | Typed or dictated in the app, or posted to `/api/ingest` | Siri Shortcut and phone not yet tested |
+| Apple Mail | | Not built |
+| Web app, Teams tab | Same React screens | Works |
+| MCP server | For Glean and other assistants | Works with MCP Inspector; not connected to Glean |
+| Android app | Capacitor | Not yet tested on a phone |
+| iPhone app, call history | | Not built |
+
+## Siri, without an iPhone app
+
+Connect **Apple Siri voice notes**, open **Send notes from a Shortcut** and copy the token. In the iPhone Shortcuts app, create a shortcut with **Dictate Text**, then **Get Contents of URL**: `POST https://<host>/api/ingest`, header `Authorization: Bearer <token>`, JSON body with a text field `text` set to the dictated text. Say its name to Siri.
 
 ## Deploy (one HTTPS address for API and web)
 
@@ -55,7 +62,7 @@ Uses the same Microsoft app registration as Outlook, with the delegated Graph pe
 
 ## Glean and other AI assistants
 
-The API includes an MCP server at `/mcp` (Streamable HTTP). In the app, create a key, then add the server to the assistant with that key as `Authorization: Bearer <key>`. Tools: `list_signals`, `search_captured_items`, `connect_signal`, `disconnect_signal`.
+The API includes an MCP server at `/mcp` (Streamable HTTP). In the app, create a key, then add the server to the assistant with that key as `Authorization: Bearer <key>`. Tools: `list_signals`, `search_captured_items`, `get_item` (full text), `connect_signal`, `disconnect_signal`.
 
 In Glean an administrator adds it under **Platform > Tools** as an MCP server using **API Key** authentication. That key belongs to one person, so everyone using that Glean server sees that person's data: acceptable for a demonstration only. Production needs OAuth, so that each Glean user signs in as themselves.
 
@@ -99,15 +106,17 @@ Not set up yet: `npx cap add ios`, then register the `ai.omvrti.signals` URL sch
 | `POST /api/auth/register`, `/api/auth/login` | Returns a sign-in token |
 | `GET /api/signals` | Status of the eight signals |
 | `POST /api/signals/:id/connect`, `/disconnect` | Disconnect takes `{"deleteData": true}` to erase items |
-| `GET /api/oauth/:provider/callback`, `POST /api/oauth/:provider/complete` | Google and Microsoft sign-in |
+| `GET /api/oauth/:provider/callback`, `POST /api/oauth/:provider/complete` | Provider sign-in |
 | `POST /api/signals/:id/notes` | Save a note from the signed-in app |
 | `POST /api/ingest` | Save a note using a connection's own token |
 | `GET /api/items?limit=&cursor=` | Captured items, newest first |
+| `GET /api/items/:id` | One item with its full text |
 
 ## Known limits
 
-- Connectors poll; push notifications need a public HTTPS address.
-- Outlook mail covers new messages in the Inbox from the last day onward. Only subject, sender and a short preview are stored.
+- Google, Outlook and Slack are polled every 30 seconds; only Teams chat uses push notifications.
+- The CI workflow sits in this subfolder, so GitHub does not run it yet; it needs to move to the repository root.
+- Outlook mail covers new messages in the Inbox from the last day onward. The subject, sender and full message text (up to 100,000 characters) are stored, not attachments. The text is not encrypted in the database.
 - Outlook Calendar covers the next 180 days.
 - Slack thread replies, edits and deletions are not captured.
 - Teams channel posts, edits and deletions are not captured. If the host sleeps (Render's free plan), messages can arrive late.

@@ -2,6 +2,7 @@
 // The two signals connect separately, so each asks only for the access it needs.
 import { captureItem } from "../core.js";
 import { OAuthConnector, type Connection } from "./oauth.js";
+import { plainText } from "./teams.js";
 
 const GRAPH = "https://graph.microsoft.com/v1.0/me";
 const PERMISSION: Record<string, string> = {
@@ -18,6 +19,7 @@ type Entry = {
   from?: { emailAddress?: { name?: string; address?: string } };
   receivedDateTime?: string;
   bodyPreview?: string;
+  body?: { contentType?: string; content?: string };
   // Calendar
   type?: "singleInstance" | "occurrence" | "exception" | "seriesMaster";
   seriesMasterId?: string;
@@ -27,6 +29,19 @@ type Entry = {
   location?: { displayName?: string };
   lastModifiedDateTime?: string;
 };
+
+/** Plain text of an email body. Text is requested, but HTML is cleaned up if it arrives anyway. */
+export function emailText(body: Entry["body"]): string {
+  const content = body?.content ?? "";
+  if (body?.contentType?.toLowerCase() !== "html") return content.trim();
+  return content
+    .replace(/<!--[\s\S]*?-->|<(head|style|script)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(br|\/p|\/div|\/li|\/tr|\/h\d)\b[^>]*>/gi, "\n")
+    .split("\n")
+    .map((line) => plainText(line))
+    .filter(Boolean)
+    .join("\n");
+}
 
 export class MicrosoftOutlook extends OAuthConnector {
   readonly provider = "microsoft";
@@ -56,7 +71,7 @@ export class MicrosoftOutlook extends OAuthConnector {
     let restarted = false;
 
     const prefer = ['IdType="ImmutableId"', "odata.maxpagesize=50"];
-    if (!mail) prefer.push('outlook.timezone="UTC"');
+    prefer.push(mail ? 'outlook.body-content-type="text"' : 'outlook.timezone="UTC"');
 
     const masters = new Set<string>();
     const unseenMasters = new Set<string>();
@@ -98,7 +113,7 @@ export class MicrosoftOutlook extends OAuthConnector {
       const since = new Date(Date.now() - DAY).toISOString();
       const params = new URLSearchParams({
         changeType: "created",
-        $select: "subject,from,receivedDateTime,bodyPreview",
+        $select: "subject,from,receivedDateTime,bodyPreview,body",
         $filter: `receivedDateTime ge ${since}`,
       });
       return `${GRAPH}/mailFolders/inbox/messages/delta?${params}`;
@@ -118,14 +133,22 @@ export class MicrosoftOutlook extends OAuthConnector {
     // A message moved or deleted later stays in the feed: it was received.
     if (message["@removed"]) return;
     const sender = message.from?.emailAddress;
-    await captureItem(this.db, connection.user_id, connection.signal, {
-      sourceId: message.id,
-      kind: "email",
-      title: message.subject || "(No subject)",
-      // Only the sender and Microsoft's short preview are stored, never the body or attachments.
-      snippet: [sender?.name || sender?.address, message.bodyPreview].filter(Boolean).join(" · "),
-      occurredAt: message.receivedDateTime,
-    });
+    await captureItem(
+      this.db,
+      connection.user_id,
+      connection.signal,
+      {
+        sourceId: message.id,
+        kind: "email",
+        title: message.subject || "(No subject)",
+        snippet: [sender?.name || sender?.address, message.bodyPreview].filter(Boolean).join(" · "),
+        // The whole message text. Attachments are not downloaded.
+        body: emailText(message.body),
+        occurredAt: message.receivedDateTime,
+      },
+      // Lets a re-read fill in text for mail that was captured with only a preview.
+      { update: true },
+    );
   }
 
   private async storeEvent(connection: Connection, event: Entry) {

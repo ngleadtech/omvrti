@@ -5,7 +5,7 @@ import jwt from "@fastify/jwt";
 import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyRequest } from "fastify";
-import { AppError, captureItem, disconnect, listItems, listSignals, startConnect } from "./core.js";
+import { AppError, captureItem, disconnect, getItem, listItems, listSignals, startConnect } from "./core.js";
 import { signalInState, startedInApp, type OAuthConnector } from "./connectors/oauth.js";
 import { TeamsChat, type Notification } from "./connectors/teams.js";
 import type { Db } from "./db.js";
@@ -250,6 +250,10 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
       },
     },
     async (req) => listItems(db, await userId(req), req.query.limit ?? 50, req.query.cursor),
+  );
+
+  app.get<{ Params: { id: string } }>("/api/items/:id", async (req) =>
+    getItem(db, await userId(req), req.params.id),
   );
 
   registerMcp(app, { db, connectors, appUrl, signedInUser: userId });

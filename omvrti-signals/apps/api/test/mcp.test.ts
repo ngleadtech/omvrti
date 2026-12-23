@@ -59,10 +59,13 @@ test("an assistant sees only its owner's data, and can disconnect", async () => 
   const key = (await call("POST", "/api/assistant-key", mine, {})).body.key;
   const client = await assistant(key);
   const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(tools, ["connect_signal", "disconnect_signal", "list_signals", "search_captured_items"]);
+  assert.deepEqual(tools, ["connect_signal", "disconnect_signal", "get_item", "list_signals", "search_captured_items"]);
 
   const found = await use(client, "search_captured_items", { query: "chicago" });
   assert.deepEqual(found.map((i: any) => i.snippet), ["Fly to Chicago, 100% sure"]);
+  assert.equal((await use(client, "get_item", { id: found[0].id })).snippet, "Fly to Chicago, 100% sure");
+  const [other] = await db.query("select id from items where snippet = 'Secret Chicago plan'");
+  assert.equal((await use(client, "get_item", { id: other.id })).isError, true);
   assert.equal((await use(client, "search_captured_items", { query: "100% sure" })).length, 1);
   assert.equal((await use(client, "search_captured_items", { query: "%plan" })).length, 0);
   assert.equal((await use(client, "search_captured_items", { signal: "slack" })).length, 0);

@@ -2,7 +2,7 @@ import { App as NativeApp } from "@capacitor/app";
 import { Browser } from "@capacitor/browser";
 import { Capacitor } from "@capacitor/core";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, API_URL, setToken, signedIn } from "./api";
+import { api, API_URL, setToken, signedIn, oauthReturn } from "./api";
 import { inTeams, openFromTeams } from "./teams";
 
 type Signal = { id: string; name: string; category: string; available: boolean; provider?: string; status: string };
@@ -13,13 +13,14 @@ type Item = {
   starts_at: string | null;
   title: string;
   snippet: string;
+  has_body: boolean;
 };
 
 // After a provider sign-in the browser returns with the result in the address's #fragment.
 // Keep it until the user is signed in, and take it out of the address bar.
 const returned = new URLSearchParams(location.hash.slice(1));
 if (returned.has("oauth")) {
-  sessionStorage.setItem("oauth-return", returned.toString());
+  oauthReturn.set(returned.toString());
   history.replaceState(null, "", location.pathname);
 }
 
@@ -27,9 +28,9 @@ if (returned.has("oauth")) {
 const APP_LINK = "ai.omvrti.signals://oauth?";
 
 async function finishSignIn(): Promise<string> {
-  const saved = sessionStorage.getItem("oauth-return");
+  const saved = oauthReturn.get();
   if (!saved) return "";
-  sessionStorage.removeItem("oauth-return");
+  oauthReturn.set(null);
   const result = new URLSearchParams(saved);
   const code = result.get("error");
   if (code) return `The account was not connected (${code.replace(/[^a-z_]/gi, "").slice(0, 40)}).`;
@@ -81,7 +82,7 @@ function Auth({ onDone }: { onDone: () => void }) {
           <input name="password" type="password" minLength={10} required
             autoComplete={mode === "login" ? "current-password" : "new-password"} />
         </label>
-        {sessionStorage.getItem("oauth-return") && <p>Sign in to finish connecting your account.</p>}
+        {oauthReturn.get() && <p>Sign in to finish connecting your account.</p>}
         {error && <p className="error">{error}</p>}
         <button>{mode === "login" ? "Sign in" : "Create account"}</button>
       </form>
@@ -117,7 +118,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
     const link = Capacitor.isNativePlatform()
       ? NativeApp.addListener("appUrlOpen", ({ url }) => {
           if (!url.startsWith(APP_LINK)) return;
-          sessionStorage.setItem("oauth-return", url.slice(APP_LINK.length));
+          oauthReturn.set(url.slice(APP_LINK.length));
           void Browser.close().catch(() => {}); // Android closes it by returning to the app.
           void finishSignIn().then((message) => (setNotice(message), refresh()));
         })
@@ -152,10 +153,30 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
             <strong>{i.title}</strong>
             {i.starts_at && <p>Starts {new Date(i.starts_at).toLocaleString()}</p>}
             {i.snippet && <p>{i.snippet}</p>}
+            {i.has_body && <FullEmail id={i.id} />}
             <small>{name(i.signal)} · {new Date(i.occurred_at).toLocaleString()}</small>
           </article>
         ))}
     </main>
+  );
+}
+
+/** Fetches an email's full text only when asked, so the list stays small. */
+function FullEmail({ id }: { id: string }) {
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const toggle = () => {
+    if (text !== null) return setText(null);
+    api<{ body: string }>(`/items/${id}`)
+      .then((item) => (setText(item.body), setError("")))
+      .catch((e: Error) => setError(e.message));
+  };
+  return (
+    <>
+      <button className="link" onClick={toggle}>{text === null ? "Show full email" : "Hide full email"}</button>
+      {text !== null && <p className="body">{text}</p>}
+      {error && <p className="error">{error}</p>}
+    </>
   );
 }
 
