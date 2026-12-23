@@ -44,7 +44,7 @@ before(async () => {
     { clientId: "id", clientSecret: "secret", redirectUri: "http://x/cb", key: Buffer.alloc(32, 7) },
     fakeFetch,
   );
-  app = await buildApp({ db, jwtSecret: "s".repeat(40), google: connector, appUrl: "http://web" });
+  app = await buildApp({ db, jwtSecret: "s".repeat(40), connectors: [connector], appUrl: "http://web" });
 });
 after(async () => {
   await app.close();
@@ -73,7 +73,7 @@ test("Google Calendar: connect, sync, change, cancel, expire, disconnect", async
   const attacker = await register("h@example.com");
 
   const back = await call("GET", "/api/oauth/google/callback?code=c1&state=s1");
-  assert.equal(back.headers.location, "http://web/#google_code=c1&google_state=s1");
+  assert.equal(back.headers.location, "http://web/#oauth=google&code=c1&state=s1");
 
   // A sign-in started by one account cannot be finished by another.
   const state = await stateFor(owner);
@@ -89,7 +89,7 @@ test("Google Calendar: connect, sync, change, cancel, expire, disconnect", async
   assert.equal((await feed(owner))[0].title, "Demo call");
   assert.equal((await feed(attacker)).length, 0);
 
-  const [{ encrypted_token }] = await db.query<any>("select encrypted_token from connections");
+  const [{ encrypted_token }] = await db.query<any>("select encrypted_token from connections where signal = 'google_calendar' and encrypted_token is not null");
   assert.ok(!encrypted_token.includes("refresh-secret"));
 
   google.events = [{ id: "e1", summary: "Demo call moved", updated: "2026-12-23T11:00:00Z", start: {} }];

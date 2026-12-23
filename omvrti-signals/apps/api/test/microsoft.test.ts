@@ -1,0 +1,150 @@
+// Exercises the Outlook connector against a simulated Microsoft.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { buildApp } from "../src/app.js";
+import { MicrosoftOutlook } from "../src/connectors/microsoft.js";
+import { openDb, type Db } from "../src/db.js";
+
+const GRAPH = "https://graph.microsoft.com/v1.0/me";
+const ms = {
+  refreshTokensSeen: [] as string[],
+  issued: 0,
+  requests: [] as URL[],
+  pages: [] as { status?: number; body: object }[],
+};
+
+const fakeFetch = (async (input: string | URL, init?: RequestInit) => {
+  const url = new URL(input);
+  if (url.host === "login.microsoftonline.com") {
+    const form = init!.body as URLSearchParams;
+    if (form.get("refresh_token")) ms.refreshTokensSeen.push(form.get("refresh_token")!);
+    const scope = form.get("scope")!.replace("offline_access ", "");
+    // expires_in 0 forces a refresh on every sync.
+    return Response.json({ access_token: "a", refresh_token: `r${++ms.issued}`, expires_in: 0, scope });
+  }
+  ms.requests.push(url);
+  const page = ms.pages.shift() ?? { body: { value: [], "@odata.deltaLink": `${GRAPH}/delta?t=same` } };
+  return Response.json(page.body, { status: page.status ?? 200 });
+}) as typeof fetch;
+
+const config = { clientId: "id", clientSecret: "secret", redirectUri: "http://x/cb", key: Buffer.alloc(32, 9) };
+let db: Db;
+let connector: MicrosoftOutlook;
+let app: Awaited<ReturnType<typeof buildApp>>;
+
+before(async () => {
+  db = await openDb(process.env.TEST_DATABASE_URL);
+  connector = new MicrosoftOutlook(db, config, fakeFetch);
+  app = await buildApp({ db, jwtSecret: "s".repeat(40), connectors: [connector], appUrl: "http://web" });
+});
+after(async () => {
+  await app.close();
+  await db.close();
+});
+
+const call = (method: "GET" | "POST", url: string, token?: string, payload?: object) =>
+  app.inject({ method, url, payload, headers: token ? { authorization: `Bearer ${token}` } : {} });
+const register = async (email: string): Promise<string> =>
+  (await call("POST", "/api/auth/register", undefined, { email, password: "test-password-1" })).json().token;
+const connect = async (token: string, signal: string) => {
+  const res = await call("POST", `/api/signals/${signal}/connect`, token);
+  const state = new URL(res.json().authUrl).searchParams.get("state")!;
+  return call("POST", "/api/oauth/microsoft/complete", token, { code: "c", state });
+};
+const feed = async (token: string) => (await call("GET", "/api/items", token)).json().items;
+const syncAll = () => connector.syncAll((error) => assert.fail(String(error)));
+
+test("Outlook email: pages, new mail, token replacement, expired cursor", async () => {
+  const token = await register("m@example.com");
+  const mail = (id: string, subject: string) => ({
+    id, subject, receivedDateTime: new Date().toISOString(), bodyPreview: "preview",
+    from: { emailAddress: { name: "Asha" } },
+  });
+  ms.pages = [
+    { body: { value: [mail("m1", "First")], "@odata.nextLink": `${GRAPH}/delta?p=2` } },
+    { body: { value: [mail("m2", "Second")], "@odata.deltaLink": `${GRAPH}/delta?t=1` } },
+  ];
+  assert.deepEqual((await connect(token, "outlook_email")).json(), { status: "connected", warning: null });
+  assert.match(ms.requests[0].pathname, /mailFolders\/inbox\/messages\/delta$/);
+  assert.equal(ms.requests[0].searchParams.get("changeType"), "created");
+  assert.equal((await feed(token)).length, 2);
+  assert.equal((await feed(token))[0].snippet, "Asha · preview");
+
+  ms.pages = [{ body: { value: [mail("m2", "Second"), { id: "m1", "@removed": {} }], "@odata.deltaLink": `${GRAPH}/delta?t=2` } }];
+  await syncAll();
+  assert.equal(ms.requests.at(-1)!.search, "?t=1");
+  assert.equal((await feed(token)).length, 2);
+  // The second refresh used the replacement token, not the original one.
+  assert.deepEqual(ms.refreshTokensSeen, ["r1", "r2"]);
+
+  ms.pages = [
+    { status: 410, body: { error: { code: "syncStateNotFound" } } },
+    { body: { value: [mail("m3", "Third")], "@odata.deltaLink": `${GRAPH}/delta?t=3` } },
+  ];
+  await syncAll();
+  assert.ok(ms.requests.at(-1)!.searchParams.has("$filter"));
+  assert.equal((await feed(token)).length, 3);
+
+  // A cursor pointing anywhere else never receives the access token.
+  await db.query("update connections set sync_cursor = 'https://example.com/x' where signal = 'outlook_email'");
+  const errors: unknown[] = [];
+  const count = ms.requests.length;
+  await connector.syncAll((e) => errors.push(e));
+  assert.equal(errors.length, 1);
+  assert.equal(ms.requests.length, count);
+
+  await call("POST", "/api/signals/outlook_email/disconnect", token, { deleteData: true });
+  assert.equal((await feed(token)).length, 0);
+});
+
+test("Outlook Calendar: single, repeating, all-day, cancelled and removed events", async () => {
+  const token = await register("n@example.com");
+  const start = { dateTime: "2026-12-24T10:00:00.0000000" };
+  ms.requests = [];
+  ms.pages = [
+    {
+      body: {
+        value: [
+          { id: "e1", type: "singleInstance", subject: "Review", start, location: { displayName: "Room 2" } },
+          { id: "e2", type: "singleInstance", subject: "Holiday", start, isAllDay: true },
+          { id: "o1", type: "occurrence", seriesMasterId: "series", start },
+        ],
+        "@odata.deltaLink": `${GRAPH}/delta?t=cal`,
+      },
+    },
+    { body: { id: "series", subject: "Stand-up", start } },
+  ];
+  assert.equal((await connect(token, "outlook_calendar")).statusCode, 200);
+  assert.match(ms.requests[0].pathname, /calendarView\/delta$/);
+  const items: any[] = await feed(token);
+  assert.deepEqual(items.map((i) => i.title).sort(), ["Holiday", "Review", "Stand-up"]);
+  const review = items.find((i) => i.title === "Review");
+  assert.equal(new Date(review.starts_at).toISOString(), "2026-12-24T10:00:00.000Z");
+  assert.equal(items.find((i) => i.title === "Holiday").starts_at, null);
+  assert.equal(items.find((i) => i.title === "Stand-up").snippet, "Repeating event");
+
+  ms.pages = [{
+    body: {
+      value: [{ id: "e1", "@removed": {} }, { id: "e2", type: "singleInstance", subject: "Holiday", isCancelled: true }],
+      "@odata.deltaLink": `${GRAPH}/delta?t=cal2`,
+    },
+  }];
+  await syncAll();
+  assert.equal(ms.requests.at(-1)!.search, "?t=cal");
+  assert.deepEqual(
+    (await feed(token)).map((i: any) => i.title).sort(),
+    ["Cancelled: Holiday", "Cancelled: Review", "Stand-up"],
+  );
+
+  // After a week the date range is renewed with a full sync.
+  await db.query("update connections set expires_at = now() - interval '1 day' where signal = 'outlook_calendar'");
+  await syncAll();
+  assert.ok(ms.requests.at(-1)!.searchParams.has("startDateTime"));
+});
+
+test("a signal without server credentials says so", async () => {
+  const token = await register("o@example.com");
+  const res = await call("POST", "/api/signals/google_calendar/connect", token);
+  assert.equal(res.statusCode, 409);
+  assert.match(res.json().message, /not set up/);
+});

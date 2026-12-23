@@ -13,6 +13,8 @@ npm run dev:web     # terminal 2, open http://localhost:5173
 
 For Google Calendar, paste your OAuth client ID and secret into `.env` and restart the API. The Google Cloud client is a **Web application** with the redirect address `http://localhost:3000/api/oauth/google/callback`.
 
+For Outlook, add `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`. Register the app in Microsoft Entra for **accounts in any organizational directory and personal Microsoft accounts**, with a **Web** redirect address of `http://localhost:3000/api/oauth/microsoft/callback`.
+
 No database setup is needed: without `DATABASE_URL` the API uses an embedded PostgreSQL stored in `apps/api/.data`. Do not commit `.env`.
 
 Checks: `npm test` and `npm run typecheck`. To test against a PostgreSQL server, set `TEST_DATABASE_URL` to an empty database.
@@ -23,7 +25,8 @@ Checks: `npm test` and `npm run typecheck`. To test against a PostgreSQL server,
 | --- | --- |
 | Apple Siri, Android voice notes | Typed or dictated in the app, or posted to `/api/ingest` |
 | Google Calendar | Built: checks every 30 seconds. Tested against a simulated Google only |
-| Outlook email and calendar, Slack, Teams, Apple Mail | Not built |
+| Outlook email, Outlook Calendar | Built: checks every 30 seconds. Tested against a simulated Microsoft only |
+| Slack, Teams, Apple Mail | Not built |
 | Android call log, native Siri command | Not built (need native code) |
 | Teams tab, MCP server for Glean | Not built |
 
@@ -51,7 +54,9 @@ npx cap open ios       # or: npx cap open android
 
 - `apps/api/src/core.ts` - shared logic; every connector stores data through `captureItem`
 - `apps/api/src/app.ts` - REST API
+- `apps/api/src/connectors/oauth.ts` - sign-in, token refresh and polling shared by connectors
 - `apps/api/src/connectors/google.ts` - Google Calendar
+- `apps/api/src/connectors/microsoft.ts` - Outlook mail and calendar
 - `apps/api/src/signals.ts` - the eight signals
 - `apps/api/src/db.ts` - schema and database access
 - `apps/web/src` - React screens
@@ -63,14 +68,17 @@ npx cap open ios       # or: npx cap open android
 | `POST /api/auth/register`, `/api/auth/login` | Returns a sign-in token |
 | `GET /api/signals` | Status of the eight signals |
 | `POST /api/signals/:id/connect`, `/disconnect` | Disconnect takes `{"deleteData": true}` to erase items |
-| `GET /api/oauth/google/callback`, `POST /api/oauth/google/complete` | Google sign-in |
+| `GET /api/oauth/:provider/callback`, `POST /api/oauth/:provider/complete` | Google and Microsoft sign-in |
 | `POST /api/signals/:id/notes` | Save a note from the signed-in app |
 | `POST /api/ingest` | Save a note using a connection's own token |
 | `GET /api/items?limit=&cursor=` | Captured items, newest first |
 
 ## Known limits
 
-- Calendar uses polling, not Google's push notifications (those need a public HTTPS address).
+- Connectors poll; push notifications need a public HTTPS address.
+- Outlook mail covers new messages in the Inbox from the last day onward. Only subject, sender and a short preview are stored.
+- Outlook Calendar covers the next 180 days.
+- Disconnecting Outlook erases the stored token. To withdraw consent too, remove the app in your Microsoft account.
 - Google sign-in expires after 7 days while the Google app is in Testing; the app then shows "Reconnect needed".
 - Google sign-in from the iOS and Android builds is not tested and will need a deep link to return to the app.
 

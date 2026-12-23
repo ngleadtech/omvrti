@@ -10,10 +10,12 @@ try {
 TOKEN_ENCRYPTION_KEY=${key()}
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
+MICROSOFT_CLIENT_ID=
+MICROSOFT_CLIENT_SECRET=
 `,
     { flag: "wx", mode: 0o600 },
   );
-  console.log("Created .env. Add your Google client ID and secret to it.");
+  console.log("Created .env. Add your Google and Microsoft client IDs and secrets to it.");
 } catch (error) {
   if (error.code !== "EEXIST") throw error;
   console.log(".env already exists; left unchanged.");

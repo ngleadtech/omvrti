@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { buildApp } from "./app.js";
 import { GoogleCalendar } from "./connectors/google.js";
+import { MicrosoftOutlook } from "./connectors/microsoft.js";
+import type { OAuthConfig, OAuthConnector } from "./connectors/oauth.js";
 import { openDb } from "./db.js";
 
 try {
@@ -19,21 +21,31 @@ const db = await openDb(env.DATABASE_URL, fileURLToPath(new URL("../.data", impo
 const publicUrl = env.PUBLIC_URL || `http://localhost:${env.PORT || 3000}`;
 const appUrl = env.APP_URL || (env.NODE_ENV === "production" ? publicUrl : "http://localhost:5173");
 
-let google: GoogleCalendar | undefined;
-if (env.GOOGLE_CLIENT_ID) {
-  if (!env.GOOGLE_CLIENT_SECRET || !/^[0-9a-f]{64}$/i.test(env.TOKEN_ENCRYPTION_KEY ?? "")) {
-    throw new Error("Google needs GOOGLE_CLIENT_SECRET and a 64-character hex TOKEN_ENCRYPTION_KEY");
+// A provider is switched on by putting its client ID and secret in the environment.
+function oauthConfig(provider: "google" | "microsoft"): OAuthConfig | undefined {
+  const prefix = provider.toUpperCase();
+  const clientId = env[`${prefix}_CLIENT_ID`];
+  if (!clientId) return undefined;
+  const clientSecret = env[`${prefix}_CLIENT_SECRET`];
+  if (!clientSecret || !/^[0-9a-f]{64}$/i.test(env.TOKEN_ENCRYPTION_KEY ?? "")) {
+    throw new Error(`${prefix} sign-in needs ${prefix}_CLIENT_SECRET and a 64-character hex TOKEN_ENCRYPTION_KEY`);
   }
-  google = new GoogleCalendar(db, {
-    clientId: env.GOOGLE_CLIENT_ID,
-    clientSecret: env.GOOGLE_CLIENT_SECRET,
-    redirectUri: `${publicUrl}/api/oauth/google/callback`,
+  return {
+    clientId,
+    clientSecret,
+    redirectUri: `${publicUrl}/api/oauth/${provider}/callback`,
     key: Buffer.from(env.TOKEN_ENCRYPTION_KEY!, "hex"),
-  });
+  };
 }
 
+const connectors: OAuthConnector[] = [];
+const googleConfig = oauthConfig("google");
+if (googleConfig) connectors.push(new GoogleCalendar(db, googleConfig));
+const microsoftConfig = oauthConfig("microsoft");
+if (microsoftConfig) connectors.push(new MicrosoftOutlook(db, microsoftConfig));
+
 const app = await buildApp({
-  google,
+  connectors,
   appUrl,
   db,
   // Without JWT_SECRET (local development) sign-ins end when the server restarts.
@@ -45,13 +57,13 @@ const app = await buildApp({
 
 await app.listen({ port: Number(env.PORT || 3000), host: "0.0.0.0" });
 
-// Check connected calendars every 30 seconds, never overlapping.
+// Check connected accounts every 30 seconds, never overlapping.
 let syncing = false;
 const poller = setInterval(async () => {
-  if (!google || syncing) return;
+  if (syncing) return;
   syncing = true;
   try {
-    await google.syncAll((error) => app.log.error(error));
+    await Promise.all(connectors.map((c) => c.syncAll((error) => app.log.error(error))));
   } catch (error) {
     app.log.error(error);
   } finally {

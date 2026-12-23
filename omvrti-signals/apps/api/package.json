@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
-    "test": "node --import tsx --test --test-concurrency=1 test/app.test.ts test/google.test.ts",
+    "test": "node --import tsx --test --test-concurrency=1 test/app.test.ts test/google.test.ts test/microsoft.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -1,8 +1,8 @@
 /** The eight signals. Set `available` to true when a signal's connector is built. */
 export const SIGNALS = [
-  { id: "google_calendar", name: "Google Calendar", category: "Calendar", available: false },
-  { id: "outlook_calendar", name: "Outlook Calendar", category: "Calendar", available: false },
-  { id: "outlook_email", name: "Outlook Email", category: "Email", available: false },
+  { id: "google_calendar", name: "Google Calendar", category: "Calendar", available: false, provider: "google" },
+  { id: "outlook_calendar", name: "Outlook Calendar", category: "Calendar", available: false, provider: "microsoft" },
+  { id: "outlook_email", name: "Outlook Email", category: "Email", available: false, provider: "microsoft" },
   { id: "apple_mail", name: "Apple Mail (iCloud)", category: "Email", available: false },
   { id: "slack", name: "Slack", category: "Messaging", available: false },
   { id: "teams", name: "Microsoft Teams", category: "Messaging", available: false },
@@ -10,4 +10,5 @@ export const SIGNALS = [
   { id: "android_voice", name: "Android voice notes", category: "Phone and voice", available: true },
 ] as const;
 
-export const findSignal = (id: string) => SIGNALS.find((s) => s.id === id);
+export type Signal = { id: string; name: string; category: string; available: boolean; provider?: string };
+export const findSignal = (id: string): Signal | undefined => SIGNALS.find((s) => s.id === id);

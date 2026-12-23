@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, API_URL, setToken, signedIn } from "./api";
 
-type Signal = { id: string; name: string; category: string; available: boolean; status: string };
+type Signal = { id: string; name: string; category: string; available: boolean; provider?: string; status: string };
 type Item = {
   id: string;
   signal: string;
@@ -11,24 +11,24 @@ type Item = {
   snippet: string;
 };
 
-// Google sends the browser back with the result in the address's #fragment.
+// After a provider sign-in the browser returns with the result in the address's #fragment.
 // Keep it until the user is signed in, and take it out of the address bar.
 const returned = new URLSearchParams(location.hash.slice(1));
-if (returned.has("google_code") || returned.has("google_error")) {
-  sessionStorage.setItem("google-return", returned.toString());
+if (returned.has("oauth")) {
+  sessionStorage.setItem("oauth-return", returned.toString());
   history.replaceState(null, "", location.pathname);
 }
 
-async function finishGoogle(): Promise<string> {
-  const saved = sessionStorage.getItem("google-return");
+async function finishSignIn(): Promise<string> {
+  const saved = sessionStorage.getItem("oauth-return");
   if (!saved) return "";
-  sessionStorage.removeItem("google-return");
+  sessionStorage.removeItem("oauth-return");
   const result = new URLSearchParams(saved);
-  if (result.has("google_error")) return "Google Calendar was not connected.";
+  if (result.has("error")) return "The account was not connected.";
   try {
-    const { warning } = await api("/oauth/google/complete", {
-      code: result.get("google_code"),
-      state: result.get("google_state"),
+    const { warning } = await api(`/oauth/${result.get("oauth")}/complete`, {
+      code: result.get("code"),
+      state: result.get("state"),
     });
     return warning ?? "";
   } catch (e) {
@@ -103,7 +103,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
 
   // Near real time for the MVP: check for new items every 5 seconds.
   useEffect(() => {
-    void finishGoogle().then((message) => (setNotice(message), refresh()));
+    void finishSignIn().then((message) => (setNotice(message), refresh()));
     const timer = setInterval(refresh, 5000);
     return () => clearInterval(timer);
   }, [refresh]);
@@ -184,7 +184,7 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
       <div className="row">
         <div>
           <strong>{signal.name}</strong>
-          <small>{signal.category} · {!signal.available ? "Coming next" : connected ? "Connected" : expired ? "Reconnect needed" : "Not connected"}</small>
+          <small>{signal.category} · {!signal.available ? (signal.provider ? "Needs server setup" : "Coming next") : connected ? "Connected" : expired ? "Reconnect needed" : "Not connected"}</small>
         </div>
         {signal.available && !connected && <button onClick={connect}>{expired ? "Reconnect" : "Connect"}</button>}
         {(connected || expired) && !leaving && <button onClick={() => setLeaving(true)}>Disconnect</button>}
