@@ -33,7 +33,7 @@ Checks: `npm test` and `npm run typecheck`. To test against a PostgreSQL server,
 
 ## Deploy (one HTTPS address for API and web)
 
-On Render: **New > Blueprint**, pick this repository, and fill in the values it asks for. `render.yaml` creates the web service and PostgreSQL database. Then add these redirect addresses at each provider, replacing the host with yours:
+On Render: **New > Blueprint**, pick this repository (set **Blueprint Path** to `omvrti-signals/render.yaml`; keep `rootDir` in that file only if the project sits in that folder), and fill in the values it asks for. `render.yaml` creates the web service and PostgreSQL database. Then add these redirect addresses at each provider, replacing the host with yours:
 
 - `https://<host>/api/oauth/google/callback`
 - `https://<host>/api/oauth/microsoft/callback`
@@ -43,17 +43,23 @@ On another host: build with `npm ci --include=dev && npm run build`, start with 
 
 For Slack, create an app in your own workspace and add these **User Token Scopes**: `channels:history, groups:history, im:history, mpim:history, channels:read, groups:read, im:read, mpim:read, users:read`.
 
-## iOS and Android
+## Android
 
-Deploy first, because a phone cannot reach `localhost` on your computer. Then, from `apps/web`:
+Deploy first, because a phone cannot reach `localhost` on your computer. You need Node 22 or newer and Android Studio 2025.2.1 or newer. Then, from `apps/web`:
 
 ```bash
 VITE_API_URL=https://your-app.example.com npm run build
-npx cap add ios        # once, needs a Mac with Xcode
-npx cap add android    # once, needs Android Studio
-npx cap sync
-npx cap open ios       # or: npx cap open android
+npx cap sync android
+npx cap open android
 ```
+
+In Android Studio, choose your phone and press Run. To make an APK to share: **Build > Generate App Bundles or APKs > Generate APKs**.
+
+Sign-in opens in the phone's browser and returns through `ai.omvrti.signals://`, declared in `android/app/src/main/AndroidManifest.xml`.
+
+## iOS
+
+Not set up yet: `npx cap add ios`, then register the `ai.omvrti.signals` URL scheme.
 
 ## Layout
 
@@ -87,7 +93,7 @@ npx cap open ios       # or: npx cap open android
 - Slack thread replies, edits and deletions are not captured.
 - Disconnecting Outlook erases the stored token. To withdraw consent too, remove the app in your Microsoft account.
 - Google sign-in expires after 7 days while the Google app is in Testing; the app then shows "Reconnect needed".
-- Google sign-in from the iOS and Android builds is not tested and will need a deep link to return to the app.
+- Sign-in from the Android app has not been run on a device. iOS is not set up.
 
 - The feed checks for new items every 5 seconds and shows the latest 50.
 - The web app keeps the sign-in token in browser storage.

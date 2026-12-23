@@ -7,6 +7,7 @@ services:
   - type: web
     name: omvrti-signals
     runtime: node
+    rootDir: omvrti-signals # the project's folder in the repository
     plan: free # sleeps after 15 idle minutes; choose a paid plan for continuous capture
     region: oregon
     buildCommand: npm ci --include=dev && npm run build

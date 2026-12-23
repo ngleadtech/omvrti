@@ -109,6 +109,21 @@ test("Google Calendar: connect, sync, change, cancel, expire, disconnect", async
   assert.equal((await calendar(owner)).status, "disconnected");
 });
 
+test("a sign-in started in the phone app returns to the app", async () => {
+  const token = await register("j@example.com");
+  const res = await call("POST", "/api/signals/google_calendar/connect", token, { app: true });
+  const state = new URL(res.json().authUrl).searchParams.get("state")!;
+
+  const back = await call("GET", `/api/oauth/google/callback?code=a%22%3E%3Cb&state=${state}`);
+  assert.equal(back.statusCode, 200);
+  assert.ok(back.body.includes('href="ai.omvrti.signals://oauth?oauth=google&amp;code=a%22%3E%3Cb&amp;state='));
+  assert.ok(!back.body.includes('"><b'));
+
+  const done = await call("POST", "/api/oauth/google/complete", token, { code: "c", state });
+  assert.equal(done.statusCode, 200);
+  await call("POST", "/api/signals/google_calendar/disconnect", token, {});
+});
+
 test("an expired Google sign-in asks the user to reconnect", async () => {
   const token = await register("i@example.com");
   google.events = [];

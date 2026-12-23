@@ -22,6 +22,18 @@ export type Connection = {
   expires_at: string | Date | null;
 };
 
+/**
+ * Whether a sign-in was started in the phone app. This only picks where the browser returns,
+ * so it is read without checking the signature; `complete` does the real check.
+ */
+export function startedInApp(state = ""): boolean {
+  try {
+    return JSON.parse(Buffer.from(state.split(".")[0], "base64url").toString()).app === true;
+  } catch {
+    return false;
+  }
+}
+
 export abstract class OAuthConnector {
   /** Used in the callback address: /api/oauth/<provider>/callback */
   abstract readonly provider: "google" | "microsoft" | "slack";
@@ -53,9 +65,9 @@ export abstract class OAuthConnector {
   /** Withdraws access at the provider, where it offers a way to. */
   protected async revokeToken(_refreshToken: string): Promise<void> {}
 
-  authUrl(userId: string, signal: string) {
+  authUrl(userId: string, signal: string, app = false) {
     const payload = Buffer.from(
-      JSON.stringify({ u: userId, s: signal, exp: Date.now() + 10 * 60_000, n: randomBytes(8).toString("hex") }),
+      JSON.stringify({ u: userId, s: signal, app, exp: Date.now() + 10 * 60_000, n: randomBytes(8).toString("hex") }),
     ).toString("base64url");
     const params = new URLSearchParams({
       client_id: this.config.clientId,

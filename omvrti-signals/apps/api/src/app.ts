@@ -6,12 +6,14 @@ import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyRequest } from "fastify";
 import { AppError, captureItem, connectSignal, disconnectSignal, listItems, listSignals } from "./core.js";
-import type { OAuthConnector } from "./connectors/oauth.js";
+import { startedInApp, type OAuthConnector } from "./connectors/oauth.js";
 import type { Db } from "./db.js";
 import { hashPassword, hashToken, verifyPassword } from "./security.js";
 import { findSignal } from "./signals.js";
 
 const MAX_USERS = 100;
+/** The phone app's own link scheme, registered in its Android manifest. */
+const APP_LINK = "ai.omvrti.signals://oauth";
 
 const credentials = {
   type: "object",
@@ -135,7 +137,10 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
     const user = await userId(req);
     const signal = req.params.id;
     const connector = connectorFor(signal);
-    if (connector) return { authUrl: connector.authUrl(user, signal) };
+    if (connector) {
+      const fromApp = (req.body as { app?: boolean } | undefined)?.app === true;
+      return { authUrl: connector.authUrl(user, signal, fromApp) };
+    }
     if (findSignal(signal)?.provider) throw new AppError(409, "That sign-in is not set up on the server yet");
     return connectSignal(db, user, signal);
   });
@@ -152,7 +157,18 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
         oauth: provider,
         ...(code && state ? { code, state } : { error: error ?? "failed" }),
       });
-      return reply.header("referrer-policy", "no-referrer").redirect(`${appUrl}/#${fragment}`);
+      reply.header("referrer-policy", "no-referrer").header("cache-control", "no-store");
+      if (!startedInApp(state)) return reply.redirect(`${appUrl}/#${fragment}`);
+
+      // Browsers may not follow a redirect into an app by themselves, so there is a link too.
+      // URLSearchParams has already encoded everything but "&".
+      const link = `${APP_LINK}?${fragment}`.replaceAll("&", "&amp;");
+      return reply.type("text/html; charset=utf-8").send(
+        `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">` +
+          `<meta http-equiv="refresh" content="0;url=${link}"><title>Omvrti Signals</title>` +
+          `<p style="font: 1.2rem sans-serif; text-align: center; margin-top: 30vh">` +
+          `<a href="${link}">Return to Omvrti Signals</a></p>`,
+      );
     },
   );
 

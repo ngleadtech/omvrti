@@ -1,3 +1,6 @@
+import { App as NativeApp } from "@capacitor/app";
+import { Browser } from "@capacitor/browser";
+import { Capacitor } from "@capacitor/core";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, API_URL, setToken, signedIn } from "./api";
 
@@ -18,6 +21,9 @@ if (returned.has("oauth")) {
   sessionStorage.setItem("oauth-return", returned.toString());
   history.replaceState(null, "", location.pathname);
 }
+
+// In the phone app, sign-in happens in the phone's browser and returns through this link.
+const APP_LINK = "ai.omvrti.signals://oauth?";
 
 async function finishSignIn(): Promise<string> {
   const saved = sessionStorage.getItem("oauth-return");
@@ -106,7 +112,18 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
   useEffect(() => {
     void finishSignIn().then((message) => (setNotice(message), refresh()));
     const timer = setInterval(refresh, 5000);
-    return () => clearInterval(timer);
+    const link = Capacitor.isNativePlatform()
+      ? NativeApp.addListener("appUrlOpen", ({ url }) => {
+          if (!url.startsWith(APP_LINK)) return;
+          sessionStorage.setItem("oauth-return", url.slice(APP_LINK.length));
+          void Browser.close().catch(() => {}); // Android closes it by returning to the app.
+          void finishSignIn().then((message) => (setNotice(message), refresh()));
+        })
+      : null;
+    return () => {
+      clearInterval(timer);
+      void link?.then((listener) => listener.remove());
+    };
   }, [refresh]);
 
   const name = (id: string) => signals.find((s) => s.id === id)?.name ?? id;
@@ -159,9 +176,12 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
 
   const connect = () =>
     run(async () => {
-      const result = await api(`/signals/${signal.id}/connect`, {});
-      if (result.authUrl) location.assign(result.authUrl);
-      else setIngestToken(result.ingestToken);
+      const app = Capacitor.isNativePlatform();
+      const result = await api(`/signals/${signal.id}/connect`, { app });
+      if (!result.authUrl) setIngestToken(result.ingestToken);
+      // Google refuses to sign in inside an app's own screen, so use the phone's browser.
+      else if (app) await Browser.open({ url: result.authUrl });
+      else location.assign(result.authUrl);
     });
   const disconnect = (deleteData: boolean) =>
     run(async () => {

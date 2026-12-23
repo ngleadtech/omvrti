@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Omvrti Signals</string>
+    <string name="title_activity_main">Omvrti Signals</string>
+    <string name="package_name">ai.omvrti.signals</string>
+    <string name="custom_url_scheme">ai.omvrti.signals</string>
+</resources>

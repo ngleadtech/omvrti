@@ -1,6 +1,6 @@
 :root { color-scheme: light dark; font: 16px/1.4 system-ui, sans-serif; }
 body { margin: 0; }
-main { max-width: 34rem; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px 32px; }
+main { max-width: 34rem; margin: 0 auto; padding: max(16px, var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) 16px calc(32px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))); }
 h1 { font-size: 1.35rem; }
 header, .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 nav { display: flex; gap: 8px; margin-bottom: 12px; }
