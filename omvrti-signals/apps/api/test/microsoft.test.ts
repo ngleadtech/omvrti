@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { buildApp } from "../src/app.js";
-import { emailText, MicrosoftOutlook } from "../src/connectors/microsoft.js";
+import { MicrosoftOutlook } from "../src/connectors/microsoft.js";
+import { emailText } from "../src/text.js";
 import { openDb, type Db } from "../src/db.js";
 
 const GRAPH = "https://graph.microsoft.com/v1.0/me";
@@ -12,6 +13,7 @@ const ms = {
   requests: [] as URL[],
   pages: [] as { status?: number; body: object }[],
   refuse: "",
+  files: [] as Record<string, unknown>[],
   subscriptions: [] as { method: string; url: string; body?: any }[],
 };
 
@@ -30,6 +32,11 @@ const fakeFetch = (async (input: string | URL, init?: RequestInit) => {
     ms.subscriptions.push({ method, url: url.pathname, body: init!.body && JSON.parse(init!.body as string) });
     if (method === "DELETE") return new Response(null, { status: 204 });
     return Response.json({ id: `sub${ms.subscriptions.length}` }, { status: method === "POST" ? 201 : 200 });
+  }
+  const file = url.pathname.match(/\/messages\/[^/]+\/attachments(?:\/([^/]+))?$/);
+  if (file) {
+    if (!file[1]) return Response.json({ value: ms.files.map(({ contentBytes, ...listed }) => listed) });
+    return Response.json(ms.files.find((f) => f.id === file[1]));
   }
   ms.requests.push(url);
   const page = ms.pages.shift() ?? { body: { value: [], "@odata.deltaLink": `${GRAPH}/delta?t=same` } };
@@ -54,13 +61,13 @@ after(async () => {
 const call = (method: "GET" | "POST", url: string, token?: string, payload?: object) =>
   app.inject({ method, url, payload, headers: token ? { authorization: `Bearer ${token}` } : {} });
 const register = async (email: string): Promise<string> =>
-  (await call("POST", "/api/auth/register", undefined, { email, password: "test-password-1" })).json().token;
+  (await call("POST", "/api/v1/auth/register", undefined, { email, password: "test-password-1" })).json().token;
 const connect = async (token: string, signal: string) => {
-  const res = await call("POST", `/api/signals/${signal}/connect`, token);
+  const res = await call("POST", `/api/v1/signals/${signal}/connect`, token);
   const state = new URL(res.json().authUrl).searchParams.get("state")!;
-  return call("POST", "/api/oauth/microsoft/complete", token, { code: "c", state });
+  return call("POST", "/api/v1/oauth/microsoft/complete", token, { code: "c", state });
 };
-const feed = async (token: string) => (await call("GET", "/api/items", token)).json().items;
+const feed = async (token: string) => (await call("GET", "/api/v1/items", token)).json().items;
 const syncAll = () => connector.syncAll((error) => assert.fail(String(error)));
 
 test("Outlook email: pages, new mail, token replacement, expired cursor", async () => {
@@ -84,11 +91,11 @@ test("Outlook email: pages, new mail, token replacement, expired cursor", async 
   const [newest] = await feed(token);
   assert.equal(newest.has_body, true);
   assert.equal(newest.body, undefined);
-  const full = (await call("GET", `/api/items/${newest.id}`, token)).json();
+  const full = (await call("GET", `/api/v1/items/${newest.id}`, token)).json();
   assert.match(full.body, /the whole message\r\nwith a second line$/);
   const stranger = await register("m2@example.com");
-  assert.equal((await call("GET", `/api/items/${newest.id}`, stranger)).statusCode, 404);
-  assert.equal((await call("GET", "/api/items/not-an-id", token)).statusCode, 404);
+  assert.equal((await call("GET", `/api/v1/items/${newest.id}`, stranger)).statusCode, 404);
+  assert.equal((await call("GET", "/api/v1/items/not-an-id", token)).statusCode, 404);
 
   ms.pages = [{ body: { value: [mail("m2", "Second"), { id: "m1", "@removed": {} }], "@odata.deltaLink": `${GRAPH}/delta?t=2` } }];
   await syncAll();
@@ -113,7 +120,7 @@ test("Outlook email: pages, new mail, token replacement, expired cursor", async 
   assert.equal(errors.length, 1);
   assert.equal(ms.requests.length, count);
 
-  await call("POST", "/api/signals/outlook_email/disconnect", token, { deleteData: true });
+  await call("POST", "/api/v1/signals/outlook_email/disconnect", token, { deleteData: true });
   assert.equal((await feed(token)).length, 0);
 });
 
@@ -169,13 +176,13 @@ test("a refused sign-in shows Microsoft's reason and stores nothing", async () =
   ms.refuse = "";
   assert.equal(res.statusCode, 400);
   assert.equal(res.json().message, "Microsoft sign-in did not complete: AADSTS7000215: Invalid client secret provided.");
-  const signals = (await call("GET", "/api/signals", token)).json();
+  const signals = (await call("GET", "/api/v1/signals", token)).json();
   assert.equal(signals.find((s: any) => s.id === "outlook_email").status, "disconnected");
 });
 
 test("a signal without server credentials says so", async () => {
   const token = await register("o@example.com");
-  const res = await call("POST", "/api/signals/google_calendar/connect", token);
+  const res = await call("POST", "/api/v1/signals/google_calendar/connect", token);
   assert.equal(res.statusCode, 409);
   assert.match(res.json().message, /not set up/);
 });
@@ -190,7 +197,7 @@ test("Outlook push: subscribes, reads when told, renews, ignores strangers, unsu
   pushed.pushUrl = "https://x/api/webhooks/outlook";
   pushed.reportError = (error) => assert.fail(String(error));
   const server = await buildApp({ db, jwtSecret: "s".repeat(40), connectors: [pushed], appUrl: "http://web" });
-  const token = (await server.inject({ method: "POST", url: "/api/auth/register", payload: { email: "mpush@example.com", password: "test-password-1" } })).json().token;
+  const token = (await server.inject({ method: "POST", url: "/api/v1/auth/register", payload: { email: "mpush@example.com", password: "test-password-1" } })).json().token;
   const send = (method: "GET" | "POST", url: string, payload?: object) =>
     server.inject({ method, url, payload, headers: { authorization: `Bearer ${token}` } });
   const notify = async (value: object[]) => {
@@ -204,9 +211,9 @@ test("Outlook push: subscribes, reads when told, renews, ignores strangers, unsu
 
   ms.pages = [];
   ms.subscriptions = [];
-  const { authUrl } = (await send("POST", "/api/signals/outlook_email/connect")).json();
+  const { authUrl } = (await send("POST", "/api/v1/signals/outlook_email/connect")).json();
   const state = new URL(authUrl).searchParams.get("state")!;
-  assert.equal((await send("POST", "/api/oauth/microsoft/complete", { code: "c", state })).json().warning, null);
+  assert.equal((await send("POST", "/api/v1/oauth/microsoft/complete", { code: "c", state })).json().warning, null);
   const [created] = ms.subscriptions;
   assert.equal(created.method, "POST");
   assert.equal(created.body.resource, "me/mailFolders('inbox')/messages");
@@ -220,7 +227,7 @@ test("Outlook push: subscribes, reads when told, renews, ignores strangers, unsu
   await notify([{ clientState: clientState + "x" }, { clientState: "nonsense" }]);
   assert.equal(ms.requests.length, reads);
   await notify([{ clientState }]);
-  const items = (await send("GET", "/api/items")).json().items;
+  const items = (await send("GET", "/api/v1/items")).json().items;
   assert.deepEqual(items.map((i: any) => i.title), ["Pushed"]);
   assert.equal(ms.subscriptions.length, 1, "an unexpired subscription is kept");
 
@@ -229,8 +236,58 @@ test("Outlook push: subscribes, reads when told, renews, ignores strangers, unsu
   await notify([{ clientState, lifecycleEvent: "subscriptionRemoved" }]);
   assert.equal(ms.subscriptions.at(-1)!.method, "POST");
 
-  await send("POST", "/api/signals/outlook_email/disconnect", {});
+  await send("POST", "/api/v1/signals/outlook_email/disconnect", {});
   assert.equal(ms.subscriptions.at(-1)!.method, "DELETE");
   assert.match(ms.subscriptions.at(-1)!.url, /sub3$/);
   await server.close();
+});
+
+test("Outlook attachments: saved for the owner only, big ones listed, gone when deleted", async () => {
+  const token = await register("files@example.com");
+  const stranger = await register("files2@example.com");
+  const bytes = Buffer.from([0, 1, 2, 255, 60, 115]);
+  const file = (id: string, name: string, extra: object = {}) => ({
+    "@odata.type": "#microsoft.graph.fileAttachment", id, name, contentType: "text/html", size: bytes.length,
+    isInline: false, contentBytes: bytes.toString("base64"), ...extra,
+  });
+  ms.files = [
+    file("a1", "Trip plan (v2).html"),
+    file("a2", "logo.png", { isInline: true }),
+    file("a3", "video.mp4", { size: 40 * 1024 * 1024 }),
+    file("a4", "Forwarded email", { "@odata.type": "#microsoft.graph.itemAttachment" }),
+  ];
+  const mail = (id: string) => ({ id, subject: id, hasAttachments: true, receivedDateTime: new Date().toISOString(), body: { contentType: "text", content: "see attached" } });
+  ms.pages = [{ body: { value: [mail("with-files")], "@odata.deltaLink": `${GRAPH}/delta?t=f` } }];
+  assert.deepEqual((await connect(token, "outlook_email")).json(), { status: "connected", warning: null });
+
+  const [item] = await feed(token);
+  assert.deepEqual(item.attachments.map((a: any) => [a.name, a.saved]), [
+    ["Trip plan (v2).html", true], ["video.mp4", false], ["Forwarded email", false],
+  ]);
+  assert.doesNotMatch(JSON.stringify(item), new RegExp(bytes.toString("base64")));
+  const path = `/api/v1/items/${item.id}/attachments/${item.attachments[0].id}`;
+  const download = await call("GET", path, token);
+  assert.equal(download.statusCode, 200);
+  assert.deepEqual(download.rawPayload, bytes);
+  assert.equal(download.headers["content-type"], "application/octet-stream");
+  assert.equal(download.headers["content-disposition"], "attachment; filename*=UTF-8''Trip%20plan%20%28v2%29.html");
+  assert.equal((await call("GET", path, stranger)).statusCode, 404);
+  assert.equal((await call("GET", path)).statusCode, 401);
+  assert.equal((await call("GET", `/api/v1/items/${item.id}/attachments/${item.attachments[1].id}`, token)).statusCode, 404);
+
+  // Once saved files reach the limit, new ones are listed by name only.
+  const [{ id }] = await db.query<{ id: string }>(
+    "insert into attachments (item_id, position, name, content_type, size, content) values ($1, 99, 'full', '', $2, $3) returning id",
+    [item.id, 500 * 1024 * 1024, Buffer.from("x")],
+  );
+  ms.files = [file("b1", "after-the-limit.txt")];
+  ms.pages = [{ body: { value: [mail("later")], "@odata.deltaLink": `${GRAPH}/delta?t=g` } }];
+  await syncAll();
+  const later = (await feed(token)).find((i: any) => i.title === "later");
+  assert.deepEqual(later.attachments.map((a: any) => a.saved), [false]);
+  await db.query("delete from attachments where id = $1", [id]);
+
+  await call("POST", "/api/v1/signals/outlook_email/disconnect", token, { deleteData: true });
+  const [{ count }] = await db.query<any>("select count(*) as count from attachments");
+  assert.equal(Number(count), 0, "deleting the email deletes its files");
 });

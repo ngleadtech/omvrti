@@ -133,6 +133,7 @@ main { position: relative; max-width: 36rem; margin: -26px auto 0; padding: 0 16
 .entry.fresh .card { animation: arrive 2.4s ease-out; }
 @keyframes arrive { 0% { background: color-mix(in srgb, var(--tone) 30%, var(--surface)); transform: translateY(-6px); } 15% { transform: none; } }
 
+.more { display: grid; justify-items: center; gap: 8px; margin-top: 16px; }
 .empty { text-align: center; justify-items: center; padding: 30px 20px; }
 .empty .badge { width: 64px; height: 64px; border-radius: 20px; }
 
@@ -175,3 +176,12 @@ code { overflow-wrap: anywhere; background: var(--page); border-radius: 5px; pad
 
 /* iPhones zoom the page when a field with text under 16px is tapped. */
 input { font-size: 1rem; }
+
+.files { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.files li { display: flex; justify-content: space-between; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 0.88rem; }
+.files span { overflow-wrap: anywhere; min-width: 0; }
+.files small { color: var(--quiet); white-space: nowrap; }
+
+button.mic { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.recording span { font-variant-numeric: tabular-nums; }
+audio { width: 100%; }

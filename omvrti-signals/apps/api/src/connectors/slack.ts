@@ -2,7 +2,7 @@
 // With a signing secret, Slack pushes each message as it is sent (Events API) and the
 // full read of every conversation is only a backup. Without one, conversations are polled.
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { captureItem } from "../core.js";
+import { captureItem, longText } from "../core.js";
 import type { Db } from "../db.js";
 import { decrypt } from "../security.js";
 import { OAuthConnector, type Connection, type OAuthConfig } from "./oauth.js";
@@ -232,6 +232,7 @@ export class SlackMessages extends OAuthConnector {
       kind: "message",
       title: where,
       snippet: `${author}: ${text}`,
+      body: longText(text),
       occurredAt: new Date(Number(message.ts) * 1000).toISOString(),
     });
   }

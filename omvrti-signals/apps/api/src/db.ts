@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
 
-export type Query = <T = any>(sql: string, params?: unknown[]) => Promise<T[]>;
+type Query = <T = any>(sql: string, params?: unknown[]) => Promise<T[]>;
 
 export interface Db {
   query: Query;
@@ -41,11 +41,22 @@ create table if not exists items (
   occurred_at timestamptz not null,
   title text not null,
   snippet text not null default '',
-  participants jsonb not null default '[]',
-  raw jsonb,
   unique (connection_id, source_id)
 );
 alter table items add column if not exists starts_at timestamptz;
+-- The Teams channels each connection follows. Microsoft allows one subscription per app and channel,
+-- so only one of a channel's rows holds it.
+create table if not exists teams_channels (
+  connection_id uuid not null references connections(id) on delete cascade,
+  channel_id text not null,
+  team_id text not null,
+  title text not null,
+  subscription_id text unique,
+  expires_at timestamptz,
+  primary key (connection_id, channel_id)
+);
+-- Everything in the channel up to this time has been read.
+alter table teams_channels add column if not exists read_at timestamptz;
 -- When the Google or Outlook push subscription runs out.
 alter table connections add column if not exists push_expires_at timestamptz;
 -- Full email text. Adding the column also makes Outlook mail read its past day again.
@@ -53,6 +64,24 @@ do $$ begin
   if not exists (select 1 from information_schema.columns
                  where table_schema = current_schema() and table_name = 'items' and column_name = 'body') then
     alter table items add column body text;
+    update connections set sync_cursor = null where signal = 'outlook_email';
+  end if;
+end $$;
+-- Email attachments. Without content, only the name and size were kept. They go with their email.
+-- Creating the table also makes Outlook mail read its past day again, now asking about attachments.
+do $$ begin
+  if not exists (select 1 from information_schema.tables
+                 where table_schema = current_schema() and table_name = 'attachments') then
+    create table attachments (
+      id uuid primary key default gen_random_uuid(),
+      item_id uuid not null references items(id) on delete cascade,
+      position int not null,
+      name text not null,
+      content_type text not null,
+      size bigint not null,
+      content bytea,
+      unique (item_id, position)
+    );
     update connections set sync_cursor = null where signal = 'outlook_email';
   end if;
 end $$;

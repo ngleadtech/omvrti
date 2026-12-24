@@ -13,13 +13,31 @@ export class AppError extends Error {
   }
 }
 
+export interface NewAttachment {
+  name: string;
+  contentType: string;
+  size: number;
+  /** Left out when the file is too big to keep, or is only a link. */
+  content?: Buffer;
+}
+
+/** Larger files are listed by name and size only. */
+export const MAX_FILE = 5 * 1024 * 1024;
+/** Once saved files reach this, new ones are listed only: the free database holds 1 GB. */
+const MAX_ALL_FILES = 500 * 1024 * 1024;
+const MAX_FILES_PER_ITEM = 50;
+
+/** A message's text, if the preview would cut it off or flatten it. */
+export const longText = (text: string) => (text.length > 120 || text.includes("\n") ? text : undefined);
+
 export interface NewItem {
   sourceId?: string;
   kind: string;
   title: string;
   snippet?: string;
-  /** Full text, kept for email only. */
+  /** The full text of an email, or of a message too long for its preview. */
   body?: string;
+  attachments?: NewAttachment[];
   occurredAt?: string;
   startsAt?: string;
 }
@@ -42,10 +60,9 @@ export async function listSignals(db: Db, userId: string, ready: string[] = []) 
   }));
 }
 
-export async function connectSignal(db: Db, userId: string, signalId: string) {
+async function connectSignal(db: Db, userId: string, signalId: string) {
   const signal = findSignal(signalId);
   if (!signal) throw new AppError(404, "Unknown signal");
-  if (!signal.available) throw new AppError(409, `${signal.name} is not built yet`);
 
   const ingestToken = newIngestToken();
   await db.query(
@@ -59,7 +76,7 @@ export async function connectSignal(db: Db, userId: string, signalId: string) {
   return { status: "connected", ingestToken };
 }
 
-export async function disconnectSignal(db: Db, userId: string, signalId: string, deleteData: boolean) {
+async function disconnectSignal(db: Db, userId: string, signalId: string, deleteData: boolean) {
   if (!findSignal(signalId)) throw new AppError(404, "Unknown signal");
   await db.query(
     `update connections set status = 'disconnected', ingest_token_hash = null,
@@ -151,7 +168,84 @@ export async function captureItem(
       clean(item.body ?? "").slice(0, MAX_BODY) || null,
     ],
   );
+  if (rows.length && item.attachments?.length) await saveAttachments(db, rows[0].id, item.attachments);
   return { stored: rows.length === 1 };
+}
+
+const savedBytes = async (db: Db) => {
+  const [{ total }] = await db.query<{ total: string }>(
+    "select coalesce(sum(size), 0) as total from attachments where content is not null",
+  );
+  return Number(total);
+};
+
+export const MAX_RECORDING_SECONDS = 120;
+const RECORDS = ["apple_siri", "android_voice"];
+/** What browsers and phones record, with the file ending for each. */
+const AUDIO: Record<string, string> = { "audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg" };
+
+/** A voice note spoken into the app. The audio is kept like an attachment of the note. */
+export async function captureRecording(
+  db: Db,
+  userId: string,
+  signalId: string,
+  audio: Buffer,
+  contentType: string,
+  seconds: number,
+) {
+  if (!RECORDS.includes(signalId)) throw new AppError(404, "That signal does not take recordings");
+  const type = contentType.split(";")[0].trim().toLowerCase();
+  if (!Object.hasOwn(AUDIO, type)) throw new AppError(415, "That audio format is not supported");
+  if (!audio.length) throw new AppError(400, "The recording is empty");
+  // An email can be listed without its file; a recording without audio is nothing, so it is refused.
+  if ((await savedBytes(db)) + audio.length > MAX_ALL_FILES) throw new AppError(409, "Storage for files is full");
+  const length = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  return captureItem(db, userId, signalId, {
+    kind: "voice_note",
+    title: "Voice recording",
+    snippet: `${length} of audio`,
+    attachments: [{ name: `Voice recording.${AUDIO[type]}`, contentType: type, size: audio.length, content: audio }],
+  });
+}
+
+async function saveAttachments(db: Db, itemId: string, files: NewAttachment[]) {
+  let used = await savedBytes(db);
+  for (const [position, file] of files.slice(0, MAX_FILES_PER_ITEM).entries()) {
+    const content = file.content;
+    const keep = !!content && content.length <= MAX_FILE && used + content.length <= MAX_ALL_FILES;
+    const added = await db.query(
+      `insert into attachments (item_id, position, name, content_type, size, content)
+       values ($1, $2, $3, $4, $5, $6) on conflict (item_id, position) do nothing returning id`,
+      [
+        itemId,
+        position,
+        file.name.replaceAll("\u0000", "").slice(0, 255) || "attachment",
+        file.contentType.replaceAll("\u0000", "").slice(0, 100),
+        keep ? content.length : file.size,
+        keep ? content : null,
+      ],
+    );
+    if (keep && added.length) used += content.length;
+  }
+}
+
+/** An item's files, without their content. */
+const FILES = `(select coalesce(json_agg(json_build_object('id', a.id, 'name', a.name, 'size', a.size,
+    'type', a.content_type,
+    'saved', a.content is not null) order by a.position), '[]') from attachments a where a.item_id = i.id) as attachments`;
+
+/** One saved file, for its owner only. */
+export async function getAttachment(db: Db, userId: string, itemId: string, attachmentId: string) {
+  const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  const [file] = uuid.test(itemId) && uuid.test(attachmentId)
+    ? await db.query<{ name: string; content: Uint8Array }>(
+        `select a.name, a.content from attachments a join items i on i.id = a.item_id
+         where a.id = $1 and i.id = $2 and i.user_id = $3 and a.content is not null`,
+        [attachmentId, itemId, userId],
+      )
+    : [];
+  if (!file) throw new AppError(404, "That file was not found");
+  return { name: file.name, content: Buffer.from(file.content) };
 }
 
 export async function listItems(
@@ -162,7 +256,8 @@ export async function listItems(
   filter: { query?: string; signal?: string } = {},
 ) {
   const [time, id] = cursor?.split("|") ?? [];
-  if (cursor && (Number.isNaN(Date.parse(time)) || !/^[0-9a-f-]{36}$/i.test(id ?? ""))) {
+  const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  if (cursor && (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(time) || Number.isNaN(Date.parse(time)) || !uuid.test(id ?? ""))) {
     throw new AppError(400, "Invalid cursor");
   }
   const params: unknown[] = [userId, limit];
@@ -177,7 +272,8 @@ export async function listItems(
   }
 
   const rows = await db.query<any>(
-    `select i.id, c.signal, i.kind, i.occurred_at, i.starts_at, i.title, i.snippet, i.body is not null as has_body
+    `select i.id, c.signal, i.kind, i.occurred_at, i.starts_at, i.title, i.snippet, i.body is not null as has_body,
+       ${FILES}
      from items i join connections c on c.id = i.connection_id
      where ${where.join(" and ")}
      order by i.occurred_at desc, i.id desc
@@ -195,7 +291,8 @@ export async function listItems(
 export async function getItem(db: Db, userId: string, itemId: string) {
   const [item] = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(itemId)
     ? await db.query(
-        `select i.id, c.signal, i.kind, i.occurred_at, i.starts_at, i.title, i.snippet, i.body
+        `select i.id, c.signal, i.kind, i.occurred_at, i.starts_at, i.title, i.snippet, i.body,
+           ${FILES}
          from items i join connections c on c.id = i.connection_id
          where i.id = $1 and i.user_id = $2`,
         [itemId, userId],

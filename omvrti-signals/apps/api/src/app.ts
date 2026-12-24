@@ -5,7 +5,7 @@ import jwt from "@fastify/jwt";
 import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyRequest } from "fastify";
-import { AppError, captureItem, disconnect, getItem, listItems, listSignals, startConnect, type Connector } from "./core.js";
+import { AppError, captureItem, captureRecording, disconnect, getAttachment, getItem, MAX_FILE, MAX_RECORDING_SECONDS, listItems, listSignals, startConnect, type Connector } from "./core.js";
 import { AppleMail } from "./connectors/applemail.js";
 import { GoogleCalendar } from "./connectors/google.js";
 import { MicrosoftOutlook } from "./connectors/microsoft.js";
@@ -96,9 +96,12 @@ export interface Options {
   connectors?: Connector[];
   /** Where the browser returns after a provider sign-in. */
   appUrl?: string;
+  /** Email addresses that may register. Leave out to let anyone. */
+  allowedEmails?: string[];
 }
 
-export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false, trustProxyHops = 0, connectors = [], appUrl = "" }: Options) {
+export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false, trustProxyHops = 0, connectors = [], appUrl = "", allowedEmails }: Options) {
+  const invited = allowedEmails && new Set(allowedEmails.map((email) => email.trim().toLowerCase()));
   const app = Fastify({
     // Query strings can carry sign-in codes, so they are kept out of the logs.
     logger: logger && {
@@ -139,10 +142,13 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
   const session = (id: string) => ({ token: app.jwt.sign({ sub: id }) });
 
   app.post<{ Body: { email: string; password: string } }>(
-    "/api/auth/register",
+    "/api/v1/auth/register",
     { schema: { body: credentials }, config: authLimit },
     async (req, reply) => {
       const email = req.body.email.toLowerCase();
+      if (invited && !invited.has(email)) {
+        throw new AppError(403, "Sign-up is by invitation. Ask the owner to add your email address.");
+      }
       const passwordHash = await hashPassword(req.body.password);
       const id = await db.tx(async (query) => {
         // Serializes sign-ups so the user cap holds under concurrent requests.
@@ -162,7 +168,7 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
   );
 
   app.post<{ Body: { email: string; password: string } }>(
-    "/api/auth/login",
+    "/api/v1/auth/login",
     { schema: { body: credentials }, config: authLimit },
     async (req) => {
       const [user] = await db.query<{ id: string; password_hash: string }>(
@@ -176,11 +182,11 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
     },
   );
 
-  app.get("/api/signals", async (req) =>
+  app.get("/api/v1/signals", async (req) =>
     listSignals(db, await userId(req), connectors.flatMap((c) => c.signals)),
   );
 
-  app.post<{ Params: { id: string } }>("/api/signals/:id/connect", async (req) => {
+  app.post<{ Params: { id: string } }>("/api/v1/signals/:id/connect", async (req) => {
     const user = await userId(req);
     const fromApp = (req.body as { app?: boolean } | undefined)?.app === true;
     return startConnect(db, connectors, user, req.params.id, fromApp);
@@ -214,7 +220,7 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
   );
 
   app.post<{ Params: { provider: string }; Body: { code: string; state: string } }>(
-    "/api/oauth/:provider/complete",
+    "/api/v1/oauth/:provider/complete",
     {
       schema: {
         body: {
@@ -304,7 +310,7 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
 
   // Apple Mail: the app-specific password comes from the signed-in person's own screen.
   app.post<{ Body: { email: string; password: string } }>(
-    "/api/signals/apple_mail/credentials",
+    "/api/v1/signals/apple_mail/credentials",
     {
       schema: {
         body: {
@@ -328,7 +334,7 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
   );
 
   app.post<{ Params: { id: string }; Body: { deleteData?: boolean } }>(
-    "/api/signals/:id/disconnect",
+    "/api/v1/signals/:id/disconnect",
     {
       schema: { body: { type: "object", properties: { deleteData: { type: "boolean" } } } },
     },
@@ -340,7 +346,7 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
 
   // A note typed or dictated inside the signed-in app.
   app.post<{ Params: { id: string }; Body: Note }>(
-    "/api/signals/:id/notes",
+    "/api/v1/signals/:id/notes",
     { schema: { body: note } },
     async (req, reply) => {
       const user = await userId(req);
@@ -353,7 +359,7 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
 
   // Recent calls read by the Android app. Sending the same call again changes nothing.
   app.post<{ Body: { calls: PhoneCall[] } }>(
-    "/api/signals/android_voice/calls",
+    "/api/v1/signals/android_voice/calls",
     { schema: { body: phoneCalls } },
     async (req) => {
       const user = await userId(req);
@@ -366,7 +372,7 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
   );
 
   // For an Apple Shortcut or a device: authenticates with the connection's own token.
-  app.post<{ Body: Note }>("/api/ingest", { schema: { body: note } }, async (req, reply) => {
+  app.post<{ Body: Note }>("/api/v1/ingest", { schema: { body: note } }, async (req, reply) => {
     const token = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
     const [connection] = await db.query<{ user_id: string; signal: string }>(
       "select user_id, signal from connections where ingest_token_hash = $1 and status = 'connected'",
@@ -376,8 +382,35 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
     return reply.code(201).send(await captureItem(db, connection.user_id, connection.signal, toItem(req.body)));
   });
 
+  // The body is the audio itself. In its own scope, so only this route accepts audio.
+  app.register(async (scope) => {
+    scope.addContentTypeParser(/^audio\//, { parseAs: "buffer" }, (_req, body, done) => done(null, body));
+    scope.post<{ Params: { id: string }; Querystring: { seconds: number }; Body: unknown }>(
+      "/api/v1/signals/:id/recordings",
+      {
+        bodyLimit: MAX_FILE,
+        config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
+        // Checked before the upload is read.
+        onRequest: async (req) => void (await userId(req)),
+        schema: {
+          querystring: {
+            type: "object",
+            required: ["seconds"],
+            properties: { seconds: { type: "integer", minimum: 1, maximum: MAX_RECORDING_SECONDS } },
+          },
+        },
+      },
+      async (req, reply) => {
+        if (!Buffer.isBuffer(req.body)) throw new AppError(415, "That audio format is not supported");
+        const owner = await userId(req);
+        const type = req.headers["content-type"] ?? "";
+        return reply.code(201).send(await captureRecording(db, owner, req.params.id, req.body, type, req.query.seconds));
+      },
+    );
+  });
+
   app.get<{ Querystring: { limit?: number; cursor?: string } }>(
-    "/api/items",
+    "/api/v1/items",
     {
       schema: {
         querystring: {
@@ -392,9 +425,21 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
     async (req) => listItems(db, await userId(req), req.query.limit ?? 50, req.query.cursor),
   );
 
-  app.get<{ Params: { id: string } }>("/api/items/:id", async (req) =>
+  app.get<{ Params: { id: string } }>("/api/v1/items/:id", async (req) =>
     getItem(db, await userId(req), req.params.id),
   );
+
+  app.get<{ Params: { id: string; fileId: string } }>("/api/v1/items/:id/attachments/:fileId", async (req, reply) => {
+    const file = await getAttachment(db, await userId(req), req.params.id, req.params.fileId);
+    const name = encodeURIComponent(file.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`);
+    // Always a download of unknown type: a file from a stranger must never open as a page of ours.
+    return reply
+      .header("content-type", "application/octet-stream")
+      .header("content-disposition", `attachment; filename*=UTF-8''${name}`)
+      .header("x-content-type-options", "nosniff")
+      .header("cache-control", "private, no-store")
+      .send(file.content);
+  });
 
   registerMcp(app, { db, connectors, appUrl, signedInUser: userId });
 

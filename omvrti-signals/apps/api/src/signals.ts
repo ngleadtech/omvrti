@@ -1,4 +1,4 @@
-/** The eight signals. Set `available` to true when a signal's connector is built. */
+/** The eight signals. `available` marks those that work without any server setup. */
 export const SIGNALS = [
   { id: "google_calendar", name: "Google Calendar", category: "Calendar", available: false, provider: "google" },
   { id: "outlook_calendar", name: "Outlook Calendar", category: "Calendar", available: false, provider: "microsoft" },

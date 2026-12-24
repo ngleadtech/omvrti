@@ -1,9 +1,10 @@
 // Outlook mail and calendar through Microsoft Graph delta queries.
 // The two signals connect separately, so each asks only for the access it needs.
 // On a public address Microsoft also announces changes, and we then run the delta query.
-import { captureItem } from "../core.js";
+import { captureItem, MAX_FILE, type NewAttachment } from "../core.js";
 import { OAuthConnector, type Connection } from "./oauth.js";
-import { plainText, type Notification } from "./teams.js";
+import { emailText } from "../text.js";
+import type { Notification } from "./teams.js";
 
 const GRAPH = "https://graph.microsoft.com/v1.0/me";
 const PERMISSION: Record<string, string> = {
@@ -21,6 +22,7 @@ const SUBSCRIPTION_LIFE = 2 * DAY;
 
 type Entry = {
   id: string;
+  hasAttachments?: boolean;
   "@removed"?: object;
   // Mail
   subject?: string;
@@ -39,17 +41,14 @@ type Entry = {
 };
 
 /** Plain text of an email body. Text is requested, but HTML is cleaned up if it arrives anyway. */
-export function emailText(body: Entry["body"]): string {
-  const content = body?.content ?? "";
-  if (body?.contentType?.toLowerCase() !== "html") return content.trim();
-  return content
-    .replace(/<!--[\s\S]*?-->|<(head|style|script)\b[\s\S]*?<\/\1>/gi, "")
-    .replace(/<(br|\/p|\/div|\/li|\/tr|\/h\d)\b[^>]*>/gi, "\n")
-    .split("\n")
-    .map((line) => plainText(line))
-    .filter(Boolean)
-    .join("\n");
-}
+type Attachment = {
+  "@odata.type"?: string;
+  id: string;
+  name?: string;
+  contentType?: string;
+  size?: number;
+  isInline?: boolean;
+};
 
 export class MicrosoftOutlook extends OAuthConnector {
   readonly provider = "microsoft";
@@ -139,7 +138,7 @@ export class MicrosoftOutlook extends OAuthConnector {
       if (!ok) throw new Error(body.error?.message ?? `Microsoft returned ${status}`);
 
       for (const entry of (body.value ?? []) as Entry[]) {
-        if (mail) await this.storeMessage(connection, entry);
+        if (mail) await this.storeMessage(connection, entry, access);
         else if (entry.type === "occurrence") unseenMasters.add(entry.seriesMasterId ?? "");
         else {
           if (entry.type === "seriesMaster") masters.add(entry.id);
@@ -163,7 +162,7 @@ export class MicrosoftOutlook extends OAuthConnector {
       const since = new Date(Date.now() - DAY).toISOString();
       const params = new URLSearchParams({
         changeType: "created",
-        $select: "subject,from,receivedDateTime,bodyPreview,body",
+        $select: "subject,from,receivedDateTime,bodyPreview,body,hasAttachments",
         $filter: `receivedDateTime ge ${since}`,
       });
       return `${GRAPH}/mailFolders/inbox/messages/delta?${params}`;
@@ -179,7 +178,38 @@ export class MicrosoftOutlook extends OAuthConnector {
     return `${GRAPH}/calendarView/delta?${params}`;
   }
 
-  private async storeMessage(connection: Connection, message: Entry) {
+  /** A message's files. Small ones are downloaded; the rest are listed by name and size. */
+  private async attachments(connection: Connection, access: string, messageId: string) {
+    const list = `${GRAPH}/messages/${encodeURIComponent(messageId)}/attachments`;
+    const prefer = { prefer: 'IdType="ImmutableId"' };
+    const read = async (url: string) => {
+      const res = await this.get(connection, url, access, prefer);
+      // Busy or broken: fail, so the message is read again. Gone or refused: go on without.
+      if (res.status === 429 || res.status >= 500) throw new Error(`Microsoft returned ${res.status} for an attachment`);
+      return res;
+    };
+    const { ok, body } = await read(`${list}?$select=name,contentType,size,isInline`);
+    if (!ok) return [];
+
+    const files: NewAttachment[] = [];
+    for (const entry of (body.value ?? []) as Attachment[]) {
+      if (entry.isInline) continue; // Pictures inside the message, such as signature logos.
+      const file: NewAttachment = {
+        name: entry.name ?? "attachment",
+        contentType: entry.contentType ?? "",
+        size: entry.size ?? 0,
+      };
+      // Attached emails and cloud links have no bytes of their own to download here.
+      if (entry["@odata.type"] === "#microsoft.graph.fileAttachment" && file.size <= MAX_FILE * 1.1) {
+        const one = await read(`${list}/${encodeURIComponent(entry.id)}`);
+        if (one.ok && one.body.contentBytes) file.content = Buffer.from(one.body.contentBytes, "base64");
+      }
+      files.push(file);
+    }
+    return files;
+  }
+
+  private async storeMessage(connection: Connection, message: Entry, access: string) {
     // A message moved or deleted later stays in the feed: it was received.
     if (message["@removed"]) return;
     const sender = message.from?.emailAddress;
@@ -192,8 +222,8 @@ export class MicrosoftOutlook extends OAuthConnector {
         kind: "email",
         title: message.subject || "(No subject)",
         snippet: [sender?.name || sender?.address, message.bodyPreview].filter(Boolean).join(" · "),
-        // The whole message text. Attachments are not downloaded.
         body: emailText(message.body),
+        attachments: message.hasAttachments ? await this.attachments(connection, access, message.id) : undefined,
         occurredAt: message.receivedDateTime,
       },
       // Lets a re-read fill in text for mail that was captured with only a preview.

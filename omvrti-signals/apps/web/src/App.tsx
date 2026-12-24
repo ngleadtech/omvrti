@@ -2,11 +2,14 @@ import { App as NativeApp } from "@capacitor/app";
 import { Browser } from "@capacitor/browser";
 import { Capacitor } from "@capacitor/core";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { api, API_URL, setToken, signedIn, oauthReturn } from "./api";
+import { api, apiFile, API_URL, setToken, signedIn, oauthReturn } from "./api";
 import { inTeams, openFromTeams } from "./teams";
 import { callCapture, canReadCalls, sendRecentCalls } from "./calls";
+import { emptyFeed, extended, refreshed, type Feed, type Page } from "./feed";
 import { Icon, lookOf, type IconName } from "./icons";
+import { Recorder } from "./Recorder";
 import { SignalMap } from "./SignalMap";
+import { isProvider } from "./providers";
 
 type Signal = { id: string; name: string; category: string; available: boolean; provider?: string; status: string };
 type Item = {
@@ -18,7 +21,9 @@ type Item = {
   snippet: string;
   kind: string;
   has_body: boolean;
+  attachments: Attachment[];
 };
+type Attachment = { id: string; name: string; size: number; type: string; saved: boolean };
 
 // After a provider sign-in the browser returns with the result in the address's #fragment.
 // Keep it until the user is signed in, and take it out of the address bar.
@@ -38,8 +43,11 @@ async function finishSignIn(): Promise<string> {
   const result = new URLSearchParams(saved);
   const code = result.get("error");
   if (code) return `The account was not connected (${code.replace(/[^a-z_]/gi, "").slice(0, 40)}).`;
+  // The link can be made by anyone, so it must not choose which address is called.
+  const provider = result.get("oauth");
+  if (!isProvider(provider)) return "The account was not connected.";
   try {
-    const { warning } = await api(`/oauth/${result.get("oauth")}/complete`, {
+    const { warning } = await api(`/oauth/${provider}/complete`, {
       code: result.get("code"),
       state: result.get("state"),
     });
@@ -126,7 +134,12 @@ function Band({ action, children }: { action?: React.ReactNode; children?: React
 function Home({ onSignOut }: { onSignOut: () => void }) {
   const [tab, setTab] = useState<"signals" | "feed">("signals");
   const [signals, setSignals] = useState<Signal[]>([]);
-  const [items, setItems] = useState<Item[]>([]);
+  const [feed, setFeed] = useState<Feed<Item>>(emptyFeed);
+  const { items, cursor } = feed;
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState("");
+  // Changes when the list should be read afresh, so a page asked for before then is dropped.
+  const listVersion = useRef(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loaded, setLoaded] = useState(false);
@@ -135,18 +148,42 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
   const seen = useRef<Set<string> | null>(null);
 
   const refresh = useCallback(async () => {
+    const version = listVersion.current;
     try {
-      const [s, feed] = await Promise.all([api<Signal[]>("/signals"), api<{ items: Item[] }>("/items")]);
+      const [s, page] = await Promise.all([api<Signal[]>("/signals"), api<Page<Item>>("/items")]);
+      // Read before something was deleted: the next check has the right list.
+      if (version !== listVersion.current) return;
       setSignals(s);
-      setItems(feed.items);
-      setFresh(new Set(feed.items.filter((i) => seen.current && !seen.current.has(i.id)).map((i) => i.id)));
-      seen.current = new Set(feed.items.map((i) => i.id));
+      setFeed((shown) => refreshed(shown, page));
+      setFresh(new Set(page.items.filter((i) => seen.current && !seen.current.has(i.id)).map((i) => i.id)));
+      seen.current = new Set(page.items.map((i) => i.id));
       setLoaded(true);
       setError("");
     } catch (e) {
       setError((e as Error).message);
     }
   }, []);
+
+  // Deleted items can be anywhere in the list, so it starts again.
+  const forgetItems = () => {
+    listVersion.current++;
+    setFeed(emptyFeed);
+    seen.current = null;
+  };
+
+  const loadMore = async () => {
+    if (!cursor) return;
+    const version = listVersion.current;
+    setLoadingMore(true);
+    setMoreError("");
+    try {
+      const page = await api<Page<Item>>(`/items?cursor=${encodeURIComponent(cursor)}`);
+      if (version === listVersion.current) setFeed((shown) => extended(shown, page));
+    } catch (e) {
+      setMoreError((e as Error).message);
+    }
+    setLoadingMore(false);
+  };
 
   // Near real time for the MVP: check for new items every 5 seconds.
   useEffect(() => {
@@ -202,7 +239,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
         <nav className="tabs">
           <button aria-pressed={tab === "signals"} onClick={() => setTab("signals")}>Signals</button>
           <button aria-pressed={tab === "feed"} onClick={() => setTab("feed")}>
-            Captured <span className="count">{items.length}</span>
+            Captured <span className="count">{items.length}{cursor ? "+" : ""}</span>
           </button>
         </nav>
         {notice && <p className="error notice">{notice}</p>}
@@ -215,7 +252,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
               <h2>{category}</h2>
               <div className="stack signals">
                 {signals.filter((s) => s.category === category).map((s) => (
-                  <SignalCard key={s.id} signal={s} onChange={refresh} />
+                  <SignalCard key={s.id} signal={s} onChange={refresh} onDeleted={forgetItems} />
                 ))}
               </div>
             </section>
@@ -242,6 +279,12 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
               </ol>
             </section>
           ))}
+        {tab === "feed" && cursor && (
+          <div className="more">
+            {moreError && <p className="error">{moreError}</p>}
+            <button onClick={loadMore} disabled={loadingMore}>{loadingMore ? "Loading" : "Load older items"}</button>
+          </div>
+        )}
       </main>
     </>
   );
@@ -277,7 +320,10 @@ function Entry({ item, source, fresh }: { item: Item; source: string; fresh: boo
           </span>
         )}
         {item.snippet && <p className="snippet">{item.snippet}</p>}
-        {item.has_body && <FullEmail id={item.id} />}
+        {item.has_body && <FullText id={item.id} what={item.kind === "email" ? "email" : "message"} />}
+        {item.attachments.length > 0 && (item.kind === "voice_note"
+          ? <Player itemId={item.id} file={item.attachments[0]} />
+          : <Files itemId={item.id} files={item.attachments} />)}
         <div className="when">
           <b>{source}</b>
           <time dateTime={item.occurred_at}>{new Date(item.occurred_at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time>
@@ -287,8 +333,63 @@ function Entry({ item, source, fresh }: { item: Item; source: string; fresh: boo
   );
 }
 
-/** Fetches an email's full text only when asked, so the list stays small. */
-function FullEmail({ id }: { id: string }) {
+/** An email's attachments. A download needs the sign-in, so the file is fetched and then saved. */
+function Files({ itemId, files }: { itemId: string; files: Attachment[] }) {
+  const [error, setError] = useState("");
+  // The Android and iPhone web views cannot save a fetched file.
+  const canSave = !Capacitor.isNativePlatform();
+  const save = (file: Attachment) =>
+    apiFile(`/items/${itemId}/attachments/${file.id}`)
+      .then((blob) => {
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = file.name;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+        setError("");
+      })
+      .catch((e: Error) => setError(e.message));
+  return (
+    <>
+      <ul className="files">
+        {files.map((file) => (
+          <li key={file.id}>
+            <span>{file.name} <small>{size(file.size)}</small></span>
+            {!file.saved ? <small>Name only</small>
+              : canSave ? <button className="link" onClick={() => save(file)} aria-label={`Download ${file.name}`}>Download</button>
+              : <small>Download in the web app</small>}
+          </li>
+        ))}
+      </ul>
+      {error && <p className="error">{error}</p>}
+    </>
+  );
+}
+
+const size = (bytes: number) =>
+  bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+/** A voice recording, fetched when the person asks to hear it. */
+function Player({ itemId, file }: { itemId: string; file: Attachment }) {
+  const [url, setUrl] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);
+  const load = () =>
+    apiFile(`/items/${itemId}/attachments/${file.id}`)
+      .then((blob) => (setUrl(URL.createObjectURL(new Blob([blob], { type: file.type }))), setError("")))
+      .catch(() => setError("The recording could not be loaded"));
+  return (
+    <>
+      {url ? <audio controls autoPlay src={url} /> : <button className="link" onClick={load}>Play recording</button>}
+      {error && <p className="error">{error}</p>}
+    </>
+  );
+}
+
+/** Fetches the full text only when asked, so the list stays small. */
+function FullText({ id, what }: { id: string; what: string }) {
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState("");
   const toggle = () => {
@@ -299,14 +400,14 @@ function FullEmail({ id }: { id: string }) {
   };
   return (
     <>
-      <button className="link" onClick={toggle}>{text === null ? "Show full email" : "Hide full email"}</button>
+      <button className="link" onClick={toggle}>{text === null ? `Show full ${what}` : `Hide full ${what}`}</button>
       {text !== null && <p className="body">{text}</p>}
       {error && <p className="error">{error}</p>}
     </>
   );
 }
 
-function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Promise<void> }) {
+function SignalCard({ signal, onChange, onDeleted }: { signal: Signal; onChange: () => Promise<void>; onDeleted: () => void }) {
   const [ingestToken, setIngestToken] = useState("");
   const [leaving, setLeaving] = useState(false);
   const [inBrowser, setInBrowser] = useState(false);
@@ -347,6 +448,7 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
         setCalls("");
       }
       await api(`/signals/${signal.id}/disconnect`, { deleteData });
+      if (deleteData) onDeleted();
       setLeaving(false);
       setIngestToken("");
     });
@@ -390,7 +492,7 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
         <div className="signal-name">
           {signal.name}
           <span className={`state${connected ? " good" : expired ? " warn" : ""}`}>
-            {!signal.available ? (signal.provider ? "Needs server setup" : "Coming next") : connected ? "Connected" : expired ? "Reconnect needed" : "Not connected"}
+            {!signal.available ? "Needs server setup" : connected ? "Connected" : expired ? "Reconnect needed" : "Not connected"}
           </span>
         </div>
         {signal.available && !connected && <button onClick={connect}>{expired ? "Reconnect" : "Connect"}</button>}
@@ -421,6 +523,7 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
         </form>
       )}
       {warning && <p className="error">{warning}</p>}
+      {connected && takesNotes && <Recorder signalId={signal.id} onSaved={() => void onChange()} />}
       {connected && takesNotes && (
         <form onSubmit={addNote} className="row">
           <input name="text" placeholder="Type or dictate a note" aria-label="Note" maxLength={5000} required />
@@ -436,7 +539,7 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
       {ingestToken && (
         <details>
           <summary>Send notes from a Shortcut (token shown once)</summary>
-          <p>POST to <code>{API_URL || location.origin}/api/ingest</code> with JSON <code>{'{"text": "..."}'}</code> and header:</p>
+          <p>POST to <code>{API_URL || location.origin}/api/v1/ingest</code> with JSON <code>{'{"text": "..."}'}</code> and header:</p>
           <code>Authorization: Bearer {ingestToken}</code>
         </details>
       )}

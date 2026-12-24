@@ -48,4 +48,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Asked for only when the person turns on call capture. -->
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <!-- Asked for only when the person records a voice note. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 </manifest>

@@ -51,7 +51,7 @@ export function setToken(value: string | null) {
 }
 
 export async function api<T = any>(path: string, body?: object): Promise<T> {
-  const res = await fetch(`${API_URL}/api${path}`, {
+  const res = await fetch(`${API_URL}/api/v1${path}`, {
     method: body ? "POST" : "GET",
     headers: {
       ...(body ? { "content-type": "application/json" } : {}),
@@ -68,4 +68,25 @@ export async function api<T = any>(path: string, body?: object): Promise<T> {
     throw new Error(data.message ?? "Something went wrong");
   }
   return data as T;
+}
+
+export async function apiFile(path: string): Promise<Blob> {
+  const res = await fetch(`${API_URL}/api/v1${path}`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) throw new Error("The file could not be downloaded");
+  return res.blob();
+}
+
+/** Sends a recording; the file itself is the request body. */
+export async function apiUpload(path: string, file: Blob): Promise<void> {
+  const res = await fetch(`${API_URL}/api/v1${path}`, {
+    method: "POST",
+    headers: { "content-type": file.type, ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: file,
+  });
+  if (res.ok) return;
+  if (res.status === 401 && token) {
+    setToken(null);
+    location.reload();
+  }
+  throw new Error((await res.json().catch(() => ({}))).message ?? "Something went wrong");
 }

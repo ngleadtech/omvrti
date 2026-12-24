@@ -53,7 +53,8 @@ const microsoftConfig = oauthConfig("microsoft");
 if (microsoftConfig) connectors.push(new MicrosoftOutlook(db, microsoftConfig));
 // Teams chat needs Microsoft to reach this server, so it is offered only on a public HTTPS address.
 if (microsoftConfig && publicUrl.startsWith("https://")) {
-  connectors.push(new TeamsChat(db, microsoftConfig, `${publicUrl}/api/webhooks/teams`));
+  // Channels need an administrator's approval at Microsoft, so they are off unless asked for.
+  connectors.push(new TeamsChat(db, microsoftConfig, `${publicUrl}/api/webhooks/teams`, fetch, console.error, env.TEAMS_CHANNELS === "true"));
 }
 const slackConfig = oauthConfig("slack");
 if (slackConfig) connectors.push(new SlackMessages(db, slackConfig, fetch, env.SLACK_SIGNING_SECRET));
@@ -66,7 +67,11 @@ if (publicUrl.startsWith("https://")) {
   }
 }
 
+// Who may register. On the live server an empty list means nobody new.
+const invited = (env.ALLOWED_EMAILS ?? "").split(",").map((email) => email.trim()).filter(Boolean);
+
 const app = await buildApp({
+  allowedEmails: invited.length || env.NODE_ENV === "production" ? invited : undefined,
   connectors,
   appUrl,
   db,

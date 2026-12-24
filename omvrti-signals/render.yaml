@@ -30,6 +30,8 @@ services:
         generateValue: true
       - key: TOKEN_ENCRYPTION_KEY
         sync: false
+      - key: ALLOWED_EMAILS # comma-separated addresses that may register; empty means nobody new
+        sync: false
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: GOOGLE_CLIENT_SECRET
@@ -37,6 +39,8 @@ services:
       - key: MICROSOFT_CLIENT_ID
         sync: false
       - key: MICROSOFT_CLIENT_SECRET
+        sync: false
+      - key: TEAMS_CHANNELS # "true" once a Microsoft administrator has approved channel access
         sync: false
       - key: SLACK_CLIENT_ID
         sync: false

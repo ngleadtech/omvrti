@@ -17,7 +17,7 @@ For Outlook, add `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`. Register t
 
 No database setup is needed: without `DATABASE_URL` the API uses an embedded PostgreSQL stored in `apps/api/.data`. Do not commit `.env`.
 
-Checks: `npm test` and `npm run typecheck`. To test against a PostgreSQL server, set `TEST_DATABASE_URL` to an empty database.
+Checks: `npm test` and `npm run typecheck`. To test against a PostgreSQL server, set `TEST_DATABASE_URL` to an empty, disposable database: some tests delete tables in it.
 
 ## Status
 
@@ -28,7 +28,7 @@ Checks: `npm test` and `npm run typecheck`. To test against a PostgreSQL server,
 | Google Calendar | Pushed by Google on a public address, with a check every 30 seconds as backup | Polling works; push tried only against a simulated Google |
 | Outlook email, Outlook Calendar | Pushed by Microsoft on a public address, with a check every 30 seconds as backup; email keeps the full text | Polling works; push and full text not yet tried live |
 | Slack | Pushed by Slack when a signing secret is set; otherwise checked every 30 seconds | Polling works; push tried only against a simulated Slack |
-| Microsoft Teams chat | Microsoft notifies the server | Simulator only |
+| Microsoft Teams chats and channels | Microsoft notifies the server | Simulator only |
 | Apple Mail (iCloud) | Checked every 60 seconds with an app-specific password; keeps the full text | Simulator only |
 | Apple Siri (substitute) | Notes typed or dictated in the app, or sent by an Apple Shortcut | Shortcut not yet tested |
 | Android phone | Call log, read by the Android app; also voice notes | Not yet tested on a phone |
@@ -44,7 +44,7 @@ Needs only `TOKEN_ENCRYPTION_KEY` on the server. Create an app-specific password
 
 ## Siri
 
-Connect **Apple Siri voice notes**, open **Send notes from a Shortcut** and copy the token. In the iPhone Shortcuts app, create a shortcut with **Dictate Text**, then **Get Contents of URL**: `POST https://<host>/api/ingest`, header `Authorization: Bearer <token>`, JSON body with a text field `text` set to the dictated text. Say its name to Siri.
+Connect **Apple Siri voice notes**, open **Send notes from a Shortcut** and copy the token. In the iPhone Shortcuts app, create a shortcut with **Dictate Text**, then **Get Contents of URL**: `POST https://<host>/api/v1/ingest`, header `Authorization: Bearer <token>`, JSON body with a text field `text` set to the dictated text. Say its name to Siri.
 
 ## Deploy (one HTTPS address for API and web)
 
@@ -68,9 +68,34 @@ Everything is still read in full every 5 minutes, to catch anything Slack did no
 
 Google and Outlook push need no setup. When the server has a public HTTPS address (`PUBLIC_URL`, or Render's own), each connected Google Calendar and Outlook account is subscribed within 30 seconds, and the subscription is renewed before it runs out. Google calls `/api/webhooks/google` and Microsoft calls `/api/webhooks/outlook`. A push only says that something changed; the server then reads the change as it does when polling. If a subscription is refused, the log says why and polling carries on.
 
-## Teams chat
+## Who can register
+
+On a live server only the addresses in `ALLOWED_EMAILS` (comma-separated) can register. If it is empty, nobody new can; existing accounts still sign in. In Render, add it under **Environment**. The list does not prove that someone owns an address, so register your accounts soon after adding them. Local development has no restriction.
+
+## Attachments and full text
+
+Outlook and Apple Mail attachments are saved in PostgreSQL, up to 5 MB a file and 500 MB in all. Larger files, attached emails and cloud links are listed by name and size. Pictures inside a message are skipped. Only the owner can download a file, from the web app; AI assistants are given file names, not files. Long Slack and Teams messages keep their whole text. Files shared inside Slack or Teams are not saved: that needs more permissions at each provider.
+
+Adding the attachments table makes Outlook mail read its past day again. Other mail and messages captured earlier are not read again.
+
+## Voice recordings
+
+With **Apple Siri voice notes** or **Android calls and voice notes** connected, **Record a voice note** saves up to 2 minutes of audio with the note, under the same owner-only access and storage limit as attachments. Recordings are not turned into text, so search and AI assistants cannot read what was said. The Android app asks for the microphone on first use; reinstall it to get this. Not tried in the Teams tab, which may not allow the microphone.
+
+## Teams chats and channels
 
 Uses the same Microsoft app registration as Outlook, with the delegated Graph permissions `Chat.Read` and `User.Read`. Sign in with a work or school account; personal accounts have no chat access. It is offered only when the server has a public HTTPS address, because Microsoft calls `/api/webhooks/teams` when a message arrives. Microsoft allows polling Teams only once a day, so this connector does not poll.
+
+### Channels
+
+Channels are off by default, because Microsoft requires an administrator's approval to read them. To turn them on:
+
+1. In Microsoft Entra, open the app registration, then **API permissions > Add a permission > Microsoft Graph > Delegated permissions**. Add `Team.ReadBasic.All`, `Channel.ReadBasic.All` and `ChannelMessage.Read.All`.
+2. On the same page, choose **Grant admin consent**.
+3. Set `TEAMS_CHANNELS=true` on the server. Do this after step 2: without approval, Teams sign-in is refused.
+4. In the app, disconnect Microsoft Teams (keeping captured items) and connect it again.
+
+Posts and replies from the past day are read on connecting, and new ones are pushed by Microsoft. Microsoft allows one subscription per channel, so people who share a channel share it, and each person's copy is read with their own sign-in. A channel created or joined later is picked up by the daily check; reconnect to get it at once.
 
 ## Microsoft Teams tab
 
@@ -128,7 +153,7 @@ mv .github/workflows/ci.yml ../.github/workflows/omvrti-signals.yml
 - `apps/api/src/connectors/oauth.ts` - sign-in, token refresh and polling shared by connectors
 - `apps/api/src/connectors/google.ts` - Google Calendar
 - `apps/api/src/connectors/microsoft.ts` - Outlook mail and calendar
-- `apps/api/src/connectors/teams.ts` - Teams chats, pushed by Microsoft
+- `apps/api/src/connectors/teams.ts` - Teams chats and channels, pushed by Microsoft
 - `apps/api/src/connectors/slack.ts` - Slack messages
 - `apps/api/src/connectors/applemail.ts` - iCloud mail over IMAP
 - `apps/api/src/signals.ts` - the eight signals
@@ -138,31 +163,40 @@ mv .github/workflows/ci.yml ../.github/workflows/omvrti-signals.yml
 
 ## API
 
+Request and response examples are in [API.md](API.md). The endpoints clients call are under `/api/v1`.
+
 | Method and path | Purpose |
 | --- | --- |
-| `POST /api/auth/register`, `/api/auth/login` | Returns a sign-in token |
-| `GET /api/signals` | Status of the eight signals |
-| `POST /api/signals/:id/connect`, `/disconnect` | Disconnect takes `{"deleteData": true}` to erase items |
-| `GET /api/oauth/:provider/callback`, `POST /api/oauth/:provider/complete` | Provider sign-in |
-| `POST /api/signals/apple_mail/credentials` | Connect iCloud mail with an app-specific password |
-| `POST /api/signals/:id/notes` | Save a note from the signed-in app |
-| `POST /api/signals/android_voice/calls` | Calls sent by the Android app |
-| `POST /api/ingest` | Save a note using a connection's own token |
-| `GET /api/items?limit=&cursor=` | Captured items, newest first |
-| `GET /api/items/:id` | One item with its full text |
+| `POST /api/v1/auth/register`, `/api/v1/auth/login` | Returns a sign-in token |
+| `GET /api/v1/signals` | Status of the eight signals |
+| `POST /api/v1/signals/:id/connect`, `/disconnect` | Disconnect takes `{"deleteData": true}` to erase items |
+| `GET /api/oauth/:provider/callback`, `POST /api/v1/oauth/:provider/complete` | Provider sign-in |
+| `POST /api/v1/signals/apple_mail/credentials` | Connect iCloud mail with an app-specific password |
+| `POST /api/v1/signals/:id/notes` | Save a note from the signed-in app |
+| `POST /api/v1/signals/android_voice/calls` | Calls sent by the Android app |
+| `POST /api/v1/ingest` | Save a note using a connection's own token |
+| `GET /api/v1/items?limit=&cursor=` | Captured items, newest first |
+| `GET /api/v1/items/:id` | One item with its full text |
+| `GET /api/v1/items/:id/attachments/:fileId` | Downloads one saved file |
+| `POST /api/v1/signals/:id/recordings?seconds=N` | Saves a voice recording (the audio is the body) |
+| `GET`, `POST /api/v1/assistant-key`, `POST /api/v1/assistant-key/revoke` | Key that AI assistants use |
+| `POST /mcp` | Assistant server (Model Context Protocol) |
+| `POST /api/webhooks/google`, `/outlook`, `/teams`, `/slack` | Notifications from providers |
 
 ## Known limits
 
+- Attachments and message text are not encrypted in the database. Use test mailboxes.
+- The Android and iPhone apps list attachments but cannot download them. Downloads in the Teams tab are untested.
 - Google and Outlook announce changes to a public HTTPS server and are also checked every 30 seconds, so a missed push costs at most one check. How fast a push arrives is up to the provider: Microsoft quotes under a minute on average and up to 3 minutes for mail. Teams chat and Slack (with a signing secret) push their messages. The screen asks the server every 5 seconds.
 - Slack names only one person on each event, so every other connected member costs one history read per message. Larger workspaces need `apps.event.authorizations.list` and a job queue.
 - Apple Mail covers the iCloud Inbox only; other mailboxes on an iPhone are not reached.
 - Calls are captured only while the Android app is open, and at most 200 from the past day.
 - Accounts are checked one after another, which suits a demonstration, not many users.
 - Sign-ins last 7 days and cannot be withdrawn from the server before then. Rate limits count per network address.
-- Outlook mail covers new messages in the Inbox from the last day onward. The subject, sender and full message text (up to 100,000 characters) are stored, not attachments. The text is not encrypted in the database.
+- Outlook mail covers new messages in the Inbox from the last day onward. The subject, sender and full message text (up to 100,000 characters) are stored, with its attachments (see above). Neither is encrypted in the database.
 - Outlook Calendar covers the next 180 days.
 - Slack thread replies, edits and deletions are not captured.
-- Teams channel posts, edits and deletions are not captured. If the host sleeps (Render's free plan), messages can arrive late.
+- Teams channel messages are captured only when `TEAMS_CHANNELS` is on (see above). Edits and deletions are not captured. If the host sleeps (Render's free plan), messages can arrive late.
 - Disconnecting Outlook erases the stored token. To withdraw consent too, remove the app in your Microsoft account.
 - Google sign-in expires after 7 days while the Google app is in Testing; the app then shows "Reconnect needed".
 - Sign-in from the Android and iPhone apps has not been run on a device.

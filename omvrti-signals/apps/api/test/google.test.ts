@@ -68,17 +68,17 @@ const call = (method: "GET" | "POST", url: string, token?: string, payload?: obj
   app.inject({ method, url, payload, headers: token ? { authorization: `Bearer ${token}` } : {} });
 
 async function register(email: string): Promise<string> {
-  const res = await call("POST", "/api/auth/register", undefined, { email, password: "test-password-1" });
+  const res = await call("POST", "/api/v1/auth/register", undefined, { email, password: "test-password-1" });
   return res.json().token;
 }
 
 const stateFor = async (token: string) => {
-  const res = await call("POST", "/api/signals/google_calendar/connect", token);
+  const res = await call("POST", "/api/v1/signals/google_calendar/connect", token);
   return new URL(res.json().authUrl).searchParams.get("state")!;
 };
-const feed = async (token: string) => (await call("GET", "/api/items", token)).json().items;
+const feed = async (token: string) => (await call("GET", "/api/v1/items", token)).json().items;
 const calendar = async (token: string) =>
-  (await call("GET", "/api/signals", token)).json().find((s: any) => s.id === "google_calendar");
+  (await call("GET", "/api/v1/signals", token)).json().find((s: any) => s.id === "google_calendar");
 const syncAll = () => connector.syncAll((error) => assert.fail(String(error)));
 
 test("Google Calendar: connect, sync, change, cancel, expire, disconnect", async () => {
@@ -90,13 +90,13 @@ test("Google Calendar: connect, sync, change, cancel, expire, disconnect", async
 
   // A sign-in started by one account cannot be finished by another.
   const state = await stateFor(owner);
-  const stolen = await call("POST", "/api/oauth/google/complete", attacker, { code: "c", state });
+  const stolen = await call("POST", "/api/v1/oauth/google/complete", attacker, { code: "c", state });
   assert.equal(stolen.statusCode, 400);
 
   google.events = [
     { id: "e1", summary: "Demo call", updated: "2026-12-23T10:00:00Z", start: { dateTime: "2026-12-24T10:00:00Z" } },
   ];
-  const done = await call("POST", "/api/oauth/google/complete", owner, { code: "c", state });
+  const done = await call("POST", "/api/v1/oauth/google/complete", owner, { code: "c", state });
   assert.deepEqual(done.json(), { status: "connected", warning: null });
   assert.ok(google.requests[0].searchParams.has("timeMin"));
   assert.equal((await feed(owner))[0].title, "Demo call");
@@ -117,14 +117,14 @@ test("Google Calendar: connect, sync, change, cancel, expire, disconnect", async
   assert.ok(google.requests.at(-1)!.searchParams.has("timeMin"));
   assert.equal((await feed(owner))[0].title, "Cancelled: Demo call moved");
 
-  await call("POST", "/api/signals/google_calendar/disconnect", owner, {});
+  await call("POST", "/api/v1/signals/google_calendar/disconnect", owner, {});
   assert.deepEqual(google.revoked, ["refresh-secret"]);
   assert.equal((await calendar(owner)).status, "disconnected");
 });
 
 test("a sign-in started in the phone app returns to the app", async () => {
   const token = await register("j@example.com");
-  const res = await call("POST", "/api/signals/google_calendar/connect", token, { app: true });
+  const res = await call("POST", "/api/v1/signals/google_calendar/connect", token, { app: true });
   const state = new URL(res.json().authUrl).searchParams.get("state")!;
 
   const back = await call("GET", `/api/oauth/google/callback?code=a%22%3E%3Cb&state=${state}`);
@@ -132,15 +132,15 @@ test("a sign-in started in the phone app returns to the app", async () => {
   assert.ok(back.body.includes('href="ai.omvrti.signals://oauth?oauth=google&amp;code=a%22%3E%3Cb&amp;state='));
   assert.ok(!back.body.includes('"><b'));
 
-  const done = await call("POST", "/api/oauth/google/complete", token, { code: "c", state });
+  const done = await call("POST", "/api/v1/oauth/google/complete", token, { code: "c", state });
   assert.equal(done.statusCode, 200);
-  await call("POST", "/api/signals/google_calendar/disconnect", token, {});
+  await call("POST", "/api/v1/signals/google_calendar/disconnect", token, {});
 });
 
 test("an expired Google sign-in asks the user to reconnect", async () => {
   const token = await register("i@example.com");
   google.events = [];
-  await call("POST", "/api/oauth/google/complete", token, { code: "c", state: await stateFor(token) });
+  await call("POST", "/api/v1/oauth/google/complete", token, { code: "c", state: await stateFor(token) });
 
   google.grantDead = true;
   // A new connector has no cached access token, as after a restart.
@@ -175,12 +175,12 @@ test("Google Calendar push: subscribes, reads when told, ignores strangers, stop
     assert.equal(res.statusCode, 200);
     await pushed.pushSettled();
   };
-  const titles = async (token: string) => (await send("GET", "/api/items", token)).json().items.map((i: any) => i.title);
+  const titles = async (token: string) => (await send("GET", "/api/v1/items", token)).json().items.map((i: any) => i.title);
   const connect = async (email: string) => {
-    const token = (await server.inject({ method: "POST", url: "/api/auth/register", payload: { email, password: "test-password-1" } })).json().token;
-    const { authUrl } = (await send("POST", "/api/signals/google_calendar/connect", token)).json();
+    const token = (await server.inject({ method: "POST", url: "/api/v1/auth/register", payload: { email, password: "test-password-1" } })).json().token;
+    const { authUrl } = (await send("POST", "/api/v1/signals/google_calendar/connect", token)).json();
     const state = new URL(authUrl).searchParams.get("state")!;
-    const done = await send("POST", "/api/oauth/google/complete", token, { code: "c", state });
+    const done = await send("POST", "/api/v1/oauth/google/complete", token, { code: "c", state });
     assert.equal(done.json().warning, null);
     return token;
   };
@@ -202,7 +202,7 @@ test("Google Calendar push: subscribes, reads when told, ignores strangers, stop
   assert.deepEqual(await titles(token), ["Pushed meeting"]);
   assert.equal(google.watched.length, 1, "an unexpired channel is kept");
 
-  await send("POST", "/api/signals/google_calendar/disconnect", token, {});
+  await send("POST", "/api/v1/signals/google_calendar/disconnect", token, {});
   assert.deepEqual(google.stopped, [{ id: google.watched[0].id, resourceId: "res1" }]);
 
   // If Google refuses the channel, the calendar is still read and the reason is logged.

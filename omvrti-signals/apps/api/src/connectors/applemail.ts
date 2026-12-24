@@ -5,14 +5,14 @@ import PostalMime from "postal-mime";
 import { AppError, audit, captureItem } from "../core.js";
 import type { Db } from "../db.js";
 import { decrypt, encrypt } from "../security.js";
-import { emailText } from "./microsoft.js";
+import { emailText } from "../text.js";
 
 const SIGNAL = "apple_mail";
 const DAY = 24 * 3600_000;
 /** iCloud is not asked more often than this. */
 const INTERVAL = 60_000;
-/** Attachments come after the text in a message, so a cut download still keeps the text. */
-const MAX_DOWNLOAD = 2 * 1024 * 1024;
+/** iCloud takes messages up to 20 MB, about 28 MB once encoded. A cut download still keeps the text. */
+const MAX_DOWNLOAD = 30 * 1024 * 1024;
 const BATCH = 50;
 
 type Cursor = { uidValidity: string; lastUid: number };
@@ -156,10 +156,13 @@ export class AppleMail {
     for (const uid of uids) {
       const message = await client.fetchOne(
         String(uid),
-        { source: { maxLength: MAX_DOWNLOAD }, internalDate: true },
+        { source: { maxLength: MAX_DOWNLOAD }, size: true, internalDate: true },
         { uid: true },
       );
-      if (message && message.source) await this.store(row, uidValidity, uid, message.source, message.internalDate);
+      if (message && message.source) {
+        const cut = (message.size ?? 0) > MAX_DOWNLOAD;
+        await this.store(row, uidValidity, uid, message.source, message.internalDate, cut);
+      }
       lastUid = uid;
       // Saved per message, so a failure resumes where it stopped.
       await this.save(row, { uidValidity, lastUid });
@@ -167,9 +170,16 @@ export class AppleMail {
     await this.save(row, { uidValidity, lastUid });
   }
 
-  private async store(row: Row, uidValidity: string, uid: number, source: Buffer, received?: Date | string) {
+  private async store(row: Row, uidValidity: string, uid: number, source: Buffer, received?: Date | string, cut = false) {
     // A message that cannot be parsed is listed as such, so it does not block the ones after it.
-    const mail = await PostalMime.parse(source).catch(() => ({ subject: "(This email could not be read)", text: "", html: "", from: undefined }));
+    const mail = await PostalMime.parse(source).catch(() => ({ subject: "(This email could not be read)", text: "", html: "", from: undefined, attachments: [] }));
+    // "related" files are pictures inside the message, such as signature logos.
+    const attachments = (mail.attachments ?? []).filter((file) => !file.related).map((file, i, all) => {
+      const content = Buffer.from(file.content as ArrayBuffer);
+      // In a cut download the last file is incomplete, so it is only listed.
+      const whole = !(cut && i === all.length - 1);
+      return { name: file.filename ?? "attachment", contentType: file.mimeType, size: content.length, content: whole ? content : undefined };
+    });
     const body = mail.text?.trim() || emailText({ contentType: "html", content: mail.html ?? "" });
     const sender = mail.from?.name || mail.from?.address;
     await captureItem(
@@ -182,6 +192,7 @@ export class AppleMail {
         title: mail.subject || "(No subject)",
         snippet: [sender, body.replace(/\s+/g, " ").slice(0, 250)].filter(Boolean).join(" · "),
         body,
+        attachments,
         occurredAt: received ? new Date(received).toISOString() : undefined,
       },
       { update: true },

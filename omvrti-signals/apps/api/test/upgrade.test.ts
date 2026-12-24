@@ -37,3 +37,26 @@ test("adding the email text column resets the Outlook mail cursor once", async (
   await db.close();
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
+
+test("adding attachments reads Outlook mail again once", async () => {
+  const url = process.env.TEST_DATABASE_URL;
+  const dir = url ? undefined : mkdtempSync(join(tmpdir(), "upgrade-"));
+  let db = await openDb(url, dir);
+  const [{ id }] = await db.query<{ id: string }>(
+    "insert into users (email, password_hash) values ('upgrade-files@example.com', 'x') returning id",
+  );
+  await db.query("drop table attachments");
+  await db.query("insert into connections (user_id, signal, sync_cursor) values ($1, 'outlook_email', 'old')", [id]);
+  await db.close();
+
+  db = await openDb(url, dir);
+  const cursor = async () => (await db.query("select sync_cursor from connections where user_id = $1", [id]))[0].sync_cursor;
+  assert.equal(await cursor(), null);
+  await db.query("update connections set sync_cursor = 'new' where user_id = $1", [id]);
+  await db.close();
+
+  db = await openDb(url, dir);
+  assert.equal(await cursor(), "new");
+  await db.close();
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});

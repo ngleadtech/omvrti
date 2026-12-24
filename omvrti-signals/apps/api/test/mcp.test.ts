@@ -32,7 +32,7 @@ async function call(method: string, path: string, token?: string, body?: object)
   return { status: res.status, body: (await res.json().catch(() => null)) as any };
 }
 const register = async (email: string) =>
-  (await call("POST", "/api/auth/register", undefined, { email, password: "test-password-1" })).body.token as string;
+  (await call("POST", "/api/v1/auth/register", undefined, { email, password: "test-password-1" })).body.token as string;
 
 async function assistant(key: string) {
   const client = new Client({ name: "test", version: "1" });
@@ -52,23 +52,30 @@ test("an assistant sees only its owner's data, and can disconnect", async () => 
   const mine = await register("mcp1@example.com");
   const theirs = await register("mcp2@example.com");
   for (const [token, text] of [[mine, "Fly to Chicago, 100% sure"], [theirs, "Secret Chicago plan"]]) {
-    await call("POST", "/api/signals/apple_siri/connect", token, {});
-    await call("POST", "/api/signals/apple_siri/notes", token, { text });
+    await call("POST", "/api/v1/signals/apple_siri/connect", token, {});
+    await call("POST", "/api/v1/signals/apple_siri/notes", token, { text });
   }
 
-  const key = (await call("POST", "/api/assistant-key", mine, {})).body.key;
+  const key = (await call("POST", "/api/v1/assistant-key", mine, {})).body.key;
   const client = await assistant(key);
   const tools = (await client.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(tools, ["connect_signal", "disconnect_signal", "get_item", "list_signals", "search_captured_items"]);
 
   const found = await use(client, "search_captured_items", { query: "chicago" });
-  assert.deepEqual(found.map((i: any) => i.snippet), ["Fly to Chicago, 100% sure"]);
-  assert.equal((await use(client, "get_item", { id: found[0].id })).snippet, "Fly to Chicago, 100% sure");
+  assert.deepEqual(found.items.map((i: any) => i.snippet), ["Fly to Chicago, 100% sure"]);
+  assert.equal((await use(client, "get_item", { id: found.items[0].id })).snippet, "Fly to Chicago, 100% sure");
   const [other] = await db.query("select id from items where snippet = 'Secret Chicago plan'");
   assert.equal((await use(client, "get_item", { id: other.id })).isError, true);
-  assert.equal((await use(client, "search_captured_items", { query: "100% sure" })).length, 1);
-  assert.equal((await use(client, "search_captured_items", { query: "%plan" })).length, 0);
-  assert.equal((await use(client, "search_captured_items", { signal: "slack" })).length, 0);
+  assert.equal((await use(client, "search_captured_items", { query: "100% sure" })).items.length, 1);
+  assert.equal((await use(client, "search_captured_items", { query: "%plan" })).items.length, 0);
+  assert.equal((await use(client, "search_captured_items", { signal: "slack" })).items.length, 0);
+
+  await call("POST", "/api/v1/signals/apple_siri/notes", mine, { text: "Second note" });
+  const first = await use(client, "search_captured_items", { limit: 1 });
+  const next = await use(client, "search_captured_items", { limit: 1, cursor: first.nextCursor });
+  assert.equal(first.items.length + next.items.length, 2);
+  assert.notEqual(first.items[0].id, next.items[0].id);
+  assert.equal((await use(client, "search_captured_items", { cursor: "nonsense" })).isError, true);
 
   const connect = await use(client, "connect_signal", { signal: "apple_siri" });
   assert.match(connect.message, /https:\/\/app\.example/);
@@ -81,7 +88,7 @@ test("an assistant sees only its owner's data, and can disconnect", async () => 
   await client.close();
 
   // Revoked and wrong keys, and a normal sign-in token, are all refused.
-  await call("POST", "/api/assistant-key/revoke", mine, {});
+  await call("POST", "/api/v1/assistant-key/revoke", mine, {});
   await assert.rejects(assistant(key));
   await assert.rejects(assistant("wrong"));
   await assert.rejects(assistant(theirs));
@@ -89,9 +96,9 @@ test("an assistant sees only its owner's data, and can disconnect", async () => 
 
 test("an assistant key expires", async () => {
   const token = await register("mcp3@example.com");
-  const key = (await call("POST", "/api/assistant-key", token, {})).body.key;
+  const key = (await call("POST", "/api/v1/assistant-key", token, {})).body.key;
   await (await assistant(key)).close();
   await db.query("update assistant_keys set created_at = now() - interval '31 days'");
   await assert.rejects(assistant(key));
-  assert.equal((await call("GET", "/api/assistant-key", token)).body.expiresAt, null);
+  assert.equal((await call("GET", "/api/v1/assistant-key", token)).body.expiresAt, null);
 });

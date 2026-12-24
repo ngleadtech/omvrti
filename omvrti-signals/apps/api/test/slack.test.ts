@@ -76,15 +76,15 @@ after(async () => {
 const call = (method: "GET" | "POST", url: string, token?: string, payload?: object) =>
   app.inject({ method, url, payload, headers: token ? { authorization: `Bearer ${token}` } : {} });
 const register = async (email: string): Promise<string> =>
-  (await call("POST", "/api/auth/register", undefined, { email, password: "test-password-1" })).json().token;
+  (await call("POST", "/api/v1/auth/register", undefined, { email, password: "test-password-1" })).json().token;
 const connect = async (token: string) => {
-  const res = await call("POST", "/api/signals/slack/connect", token);
+  const res = await call("POST", "/api/v1/signals/slack/connect", token);
   const state = new URL(res.json().authUrl).searchParams.get("state")!;
-  return call("POST", "/api/oauth/slack/complete", token, { code: "c", state });
+  return call("POST", "/api/v1/oauth/slack/complete", token, { code: "c", state });
 };
-const feed = async (token: string) => (await call("GET", "/api/items", token)).json().items;
+const feed = async (token: string) => (await call("GET", "/api/v1/items", token)).json().items;
 const status = async (token: string) =>
-  (await call("GET", "/api/signals", token)).json().find((s: any) => s.id === "slack").status;
+  (await call("GET", "/api/v1/signals", token)).json().find((s: any) => s.id === "slack").status;
 const syncAll = () => connector.syncAll((error) => assert.fail(String(error)));
 
 test("Slack: channels and direct messages, only new ones later, disconnect", async () => {
@@ -109,7 +109,7 @@ test("Slack: channels and direct messages, only new ones later, disconnect", asy
   assert.equal((await feed(token)).length, 3);
   assert.deepEqual(slack.oldest, [`${now - 50}.000100`, `${now - 40}.000100`]);
 
-  await call("POST", "/api/signals/slack/disconnect", token, {});
+  await call("POST", "/api/v1/signals/slack/disconnect", token, {});
   assert.equal(slack.revoked, 1);
   assert.equal(await status(token), "disconnected");
 });
@@ -151,13 +151,13 @@ test("Slack push: signed events only, stored at once, shared only with members",
     });
   };
   const join = async (email: string, user: string) => {
-    const token = (await server.inject({ method: "POST", url: "/api/auth/register", payload: { email, password: "test-password-1" } })).json().token;
+    const token = (await server.inject({ method: "POST", url: "/api/v1/auth/register", payload: { email, password: "test-password-1" } })).json().token;
     const headers = { authorization: `Bearer ${token}` };
-    const { authUrl } = (await server.inject({ method: "POST", url: "/api/signals/slack/connect", headers })).json();
+    const { authUrl } = (await server.inject({ method: "POST", url: "/api/v1/signals/slack/connect", headers })).json();
     const state = new URL(authUrl).searchParams.get("state")!;
-    const done = await server.inject({ method: "POST", url: "/api/oauth/slack/complete", headers, payload: { code: user, state } });
+    const done = await server.inject({ method: "POST", url: "/api/v1/oauth/slack/complete", headers, payload: { code: user, state } });
     assert.equal(done.json().warning, null);
-    return async () => (await server.inject({ method: "GET", url: "/api/items", headers })).json().items as any[];
+    return async () => (await server.inject({ method: "GET", url: "/api/v1/items", headers })).json().items as any[];
   };
 
   assert.deepEqual((await send({ type: "url_verification", challenge: "abc" })).json(), { challenge: "abc" });

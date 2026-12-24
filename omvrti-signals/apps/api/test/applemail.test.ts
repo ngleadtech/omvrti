@@ -104,16 +104,16 @@ after(async () => {
 const call = (method: "GET" | "POST", url: string, token?: string, payload?: object) =>
   app.inject({ method, url, payload, headers: token ? { authorization: `Bearer ${token}` } : {} });
 const register = async (email: string): Promise<string> =>
-  (await call("POST", "/api/auth/register", undefined, { email, password: "test-password-1" })).json().token;
-const feed = async (token: string) => (await call("GET", "/api/items", token)).json().items;
+  (await call("POST", "/api/v1/auth/register", undefined, { email, password: "test-password-1" })).json().token;
+const feed = async (token: string) => (await call("GET", "/api/v1/items", token)).json().items;
 const sync = () => connector.syncAll((error) => assert.fail(String(error)));
 
 test("Apple Mail: password check, full text, new mail only, revoked password, disconnect", async () => {
   const token = await register("apple-mail@example.com");
-  assert.deepEqual((await call("POST", "/api/signals/apple_mail/connect", token)).json(), { needsPassword: true });
+  assert.deepEqual((await call("POST", "/api/v1/signals/apple_mail/connect", token)).json(), { needsPassword: true });
 
   const credentials = (password: string) =>
-    call("POST", "/api/signals/apple_mail/credentials", token, { email: "me@icloud.com", password });
+    call("POST", "/api/v1/signals/apple_mail/credentials", token, { email: "me@icloud.com", password });
   const wrong = await credentials("not-the-password");
   assert.equal(wrong.statusCode, 400);
   assert.doesNotMatch(wrong.body, /not-the-password/);
@@ -124,7 +124,7 @@ test("Apple Mail: password check, full text, new mail only, revoked password, di
   const [first] = await feed(token);
   assert.equal(first.title, "Itinerary");
   assert.equal(first.snippet, "Asha Rao · Flight AI 101 Second line");
-  assert.equal((await call("GET", `/api/items/${first.id}`, token)).json().body, "Flight AI 101\nSecond line");
+  assert.equal((await call("GET", `/api/v1/items/${first.id}`, token)).json().body, "Flight AI 101\nSecond line");
   const [row] = await db.query("select encrypted_token from connections where signal = 'apple_mail'");
   assert.ok(!row.encrypted_token.includes(PASSWORD));
 
@@ -136,13 +136,35 @@ test("Apple Mail: password check, full text, new mail only, revoked password, di
 
   mailbox.password = "revoked";
   await sync();
-  const signals = (await call("GET", "/api/signals", token)).json();
+  const signals = (await call("GET", "/api/v1/signals", token)).json();
   assert.equal(signals.find((s: any) => s.id === "apple_mail").status, "needs_reconnect");
 
   mailbox.password = PASSWORD;
   await credentials(PASSWORD);
-  await call("POST", "/api/signals/apple_mail/disconnect", token, { deleteData: true });
+  await call("POST", "/api/v1/signals/apple_mail/disconnect", token, { deleteData: true });
   const [after] = await db.query("select encrypted_token, sync_cursor from connections where signal = 'apple_mail'");
   assert.deepEqual([after.encrypted_token, after.sync_cursor], [null, null]);
   assert.equal((await feed(token)).length, 0);
+});
+
+test("Apple Mail: attachments are saved with their email", async () => {
+  const token = await register("apple-files@example.com");
+  mailbox.password = PASSWORD;
+  mailbox.messages = [{
+    uid: 1,
+    raw: [
+      "From: Asha Rao <asha@example.com>", "To: me@icloud.com", "Subject: Ticket", "MIME-Version: 1.0",
+      'Content-Type: multipart/mixed; boundary="b"', "",
+      "--b", "Content-Type: text/plain", "", "Ticket attached",
+      "--b", 'Content-Type: application/pdf; name="ticket.pdf"', 'Content-Disposition: attachment; filename="ticket.pdf"',
+      "Content-Transfer-Encoding: base64", "", Buffer.from("%PDF-ticket").toString("base64"),
+      "--b--", "",
+    ].join("\r\n"),
+  }];
+  await call("POST", "/api/v1/signals/apple_mail/credentials", token, { email: "me@icloud.com", password: PASSWORD });
+  const [item] = await feed(token);
+  assert.deepEqual(item.attachments.map((a: any) => [a.name, a.size, a.saved]), [["ticket.pdf", 11, true]]);
+  const file = await call("GET", `/api/v1/items/${item.id}/attachments/${item.attachments[0].id}`, token);
+  assert.equal(file.body, "%PDF-ticket");
+  await call("POST", "/api/v1/signals/apple_mail/disconnect", token, { deleteData: true });
 });
