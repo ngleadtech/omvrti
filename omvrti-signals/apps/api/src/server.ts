@@ -6,7 +6,7 @@ import { GoogleCalendar } from "./connectors/google.js";
 import { MicrosoftOutlook } from "./connectors/microsoft.js";
 import { SlackMessages } from "./connectors/slack.js";
 import { TeamsChat } from "./connectors/teams.js";
-import type { OAuthConfig } from "./connectors/oauth.js";
+import { OAuthConnector, type OAuthConfig } from "./connectors/oauth.js";
 import type { Connector } from "./core.js";
 import { openDb } from "./db.js";
 
@@ -58,6 +58,14 @@ if (microsoftConfig && publicUrl.startsWith("https://")) {
 const slackConfig = oauthConfig("slack");
 if (slackConfig) connectors.push(new SlackMessages(db, slackConfig, fetch, env.SLACK_SIGNING_SECRET));
 
+// Google and Microsoft can announce changes only to a public HTTPS address.
+if (publicUrl.startsWith("https://")) {
+  for (const connector of connectors) {
+    if (connector instanceof GoogleCalendar) connector.pushUrl = `${publicUrl}/api/webhooks/google`;
+    if (connector instanceof MicrosoftOutlook) connector.pushUrl = `${publicUrl}/api/webhooks/outlook`;
+  }
+}
+
 const app = await buildApp({
   connectors,
   appUrl,
@@ -69,6 +77,10 @@ const app = await buildApp({
   // Without this every caller behind the host's proxy would share one rate limit.
   trustProxyHops: Number(env.TRUST_PROXY_HOPS || (env.RENDER ? 1 : 0)),
 });
+
+for (const connector of connectors) {
+  if (connector instanceof OAuthConnector) connector.reportError = (error) => app.log.error(error);
+}
 
 await app.listen({ port: Number(env.PORT || 3000), host: "0.0.0.0" });
 

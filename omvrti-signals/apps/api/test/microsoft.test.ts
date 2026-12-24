@@ -12,6 +12,7 @@ const ms = {
   requests: [] as URL[],
   pages: [] as { status?: number; body: object }[],
   refuse: "",
+  subscriptions: [] as { method: string; url: string; body?: any }[],
 };
 
 const fakeFetch = (async (input: string | URL, init?: RequestInit) => {
@@ -23,6 +24,12 @@ const fakeFetch = (async (input: string | URL, init?: RequestInit) => {
     const scope = form.get("scope")!.replace("offline_access ", "");
     // expires_in 0 forces a refresh on every sync.
     return Response.json({ access_token: "a", refresh_token: `r${++ms.issued}`, expires_in: 0, scope });
+  }
+  if (url.pathname.startsWith("/v1.0/subscriptions")) {
+    const method = init!.method!;
+    ms.subscriptions.push({ method, url: url.pathname, body: init!.body && JSON.parse(init!.body as string) });
+    if (method === "DELETE") return new Response(null, { status: 204 });
+    return Response.json({ id: `sub${ms.subscriptions.length}` }, { status: method === "POST" ? 201 : 200 });
   }
   ms.requests.push(url);
   const page = ms.pages.shift() ?? { body: { value: [], "@odata.deltaLink": `${GRAPH}/delta?t=same` } };
@@ -176,4 +183,54 @@ test("a signal without server credentials says so", async () => {
 test("an HTML email body is reduced to its words", () => {
   const html = "<html><head><title>x</title></head><style>p{color:red}</style><!-- note --><p>Gate &amp; seat</p><div>12A<br>Boarding 9:00</div></html>";
   assert.equal(emailText({ contentType: "html", content: html }), "Gate & seat\n12A\nBoarding 9:00");
+});
+
+test("Outlook push: subscribes, reads when told, renews, ignores strangers, unsubscribes", async () => {
+  const pushed = new MicrosoftOutlook(db, config, fakeFetch);
+  pushed.pushUrl = "https://x/api/webhooks/outlook";
+  pushed.reportError = (error) => assert.fail(String(error));
+  const server = await buildApp({ db, jwtSecret: "s".repeat(40), connectors: [pushed], appUrl: "http://web" });
+  const token = (await server.inject({ method: "POST", url: "/api/auth/register", payload: { email: "mpush@example.com", password: "test-password-1" } })).json().token;
+  const send = (method: "GET" | "POST", url: string, payload?: object) =>
+    server.inject({ method, url, payload, headers: { authorization: `Bearer ${token}` } });
+  const notify = async (value: object[]) => {
+    const res = await server.inject({ method: "POST", url: "/api/webhooks/outlook", payload: { value } });
+    assert.equal(res.statusCode, 202);
+    await pushed.pushSettled();
+  };
+
+  const check = await server.inject({ method: "POST", url: "/api/webhooks/outlook?validationToken=hello%20there", headers: { "content-type": "text/plain" } });
+  assert.equal(check.body, "hello there");
+
+  ms.pages = [];
+  ms.subscriptions = [];
+  const { authUrl } = (await send("POST", "/api/signals/outlook_email/connect")).json();
+  const state = new URL(authUrl).searchParams.get("state")!;
+  assert.equal((await send("POST", "/api/oauth/microsoft/complete", { code: "c", state })).json().warning, null);
+  const [created] = ms.subscriptions;
+  assert.equal(created.method, "POST");
+  assert.equal(created.body.resource, "me/mailFolders('inbox')/messages");
+  assert.equal(created.body.notificationUrl, "https://x/api/webhooks/outlook");
+  const clientState: string = created.body.clientState;
+  assert.ok(clientState.length <= 128);
+
+  const mail = { id: "p1", subject: "Pushed", receivedDateTime: new Date().toISOString(), body: { contentType: "text", content: "hi" } };
+  ms.pages = [{ body: { value: [mail], "@odata.deltaLink": `${GRAPH}/delta?t=p` } }];
+  const reads = ms.requests.length;
+  await notify([{ clientState: clientState + "x" }, { clientState: "nonsense" }]);
+  assert.equal(ms.requests.length, reads);
+  await notify([{ clientState }]);
+  const items = (await send("GET", "/api/items")).json().items;
+  assert.deepEqual(items.map((i: any) => i.title), ["Pushed"]);
+  assert.equal(ms.subscriptions.length, 1, "an unexpired subscription is kept");
+
+  await notify([{ clientState, lifecycleEvent: "reauthorizationRequired" }]);
+  assert.equal(ms.subscriptions.at(-1)!.method, "PATCH");
+  await notify([{ clientState, lifecycleEvent: "subscriptionRemoved" }]);
+  assert.equal(ms.subscriptions.at(-1)!.method, "POST");
+
+  await send("POST", "/api/signals/outlook_email/disconnect", {});
+  assert.equal(ms.subscriptions.at(-1)!.method, "DELETE");
+  assert.match(ms.subscriptions.at(-1)!.url, /sub3$/);
+  await server.close();
 });

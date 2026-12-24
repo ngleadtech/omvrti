@@ -12,6 +12,9 @@ const google = {
   revoked: [] as string[],
   expireSyncToken: false,
   grantDead: false,
+  watched: [] as any[],
+  stopped: [] as any[],
+  refuseWatch: false,
 };
 
 const fakeFetch = (async (input: string | URL, init?: RequestInit) => {
@@ -24,6 +27,16 @@ const fakeFetch = (async (input: string | URL, init?: RequestInit) => {
   if (url.pathname === "/revoke") {
     google.revoked.push(form!.get("token")!);
     return Response.json({});
+  }
+  if (url.pathname.endsWith("/events/watch")) {
+    if (google.refuseWatch) return Response.json({ error: { message: "Unauthorized WebHook callback channel" } }, { status: 401 });
+    const channel = JSON.parse(init!.body as string);
+    google.watched.push(channel);
+    return Response.json({ id: channel.id, resourceId: `res${google.watched.length}`, expiration: String(Date.now() + 7 * 86_400_000) });
+  }
+  if (url.pathname.endsWith("/channels/stop")) {
+    google.stopped.push(JSON.parse(init!.body as string));
+    return new Response(null, { status: 204 });
   }
   google.requests.push(url);
   if (google.expireSyncToken && url.searchParams.has("syncToken")) {
@@ -138,4 +151,64 @@ test("an expired Google sign-in asks the user to reconnect", async () => {
   );
   await restarted.syncAll((error) => assert.fail(String(error)));
   assert.equal((await calendar(token)).status, "needs_reconnect");
+});
+
+test("Google Calendar push: subscribes, reads when told, ignores strangers, stops on disconnect", async () => {
+  const errors: string[] = [];
+  const pushed = new GoogleCalendar(
+    db,
+    { clientId: "id", clientSecret: "secret", redirectUri: "http://x/cb", key: Buffer.alloc(32, 7) },
+    fakeFetch,
+  );
+  pushed.pushUrl = "https://x/api/webhooks/google";
+  pushed.reportError = (error) => errors.push((error as Error).message);
+  const server = await buildApp({ db, jwtSecret: "s".repeat(40), connectors: [pushed], appUrl: "http://web" });
+  const send = (method: "GET" | "POST", url: string, token: string, payload?: object) =>
+    server.inject({ method, url, payload, headers: { authorization: `Bearer ${token}` } });
+  const push = async (ticket: string, state: string) => {
+    // Google's push has no body, but may still name a content type.
+    const res = await server.inject({
+      method: "POST",
+      url: "/api/webhooks/google",
+      headers: { "x-goog-channel-token": ticket, "x-goog-resource-state": state, "content-type": "application/json" },
+    });
+    assert.equal(res.statusCode, 200);
+    await pushed.pushSettled();
+  };
+  const titles = async (token: string) => (await send("GET", "/api/items", token)).json().items.map((i: any) => i.title);
+  const connect = async (email: string) => {
+    const token = (await server.inject({ method: "POST", url: "/api/auth/register", payload: { email, password: "test-password-1" } })).json().token;
+    const { authUrl } = (await send("POST", "/api/signals/google_calendar/connect", token)).json();
+    const state = new URL(authUrl).searchParams.get("state")!;
+    const done = await send("POST", "/api/oauth/google/complete", token, { code: "c", state });
+    assert.equal(done.json().warning, null);
+    return token;
+  };
+  const event = (id: string, summary: string) => ({ id, summary, updated: new Date().toISOString(), start: {} });
+
+  google.grantDead = false; // left on by the test above
+  google.events = [];
+  const token = await connect("gpush@example.com");
+  assert.equal(google.watched.length, 1);
+  assert.equal(google.watched[0].address, "https://x/api/webhooks/google");
+  const ticket: string = google.watched[0].token;
+
+  google.events = [event("p1", "Pushed meeting")];
+  const reads = google.requests.length;
+  await push(ticket, "sync"); // Google's "channel is ready"
+  await push(ticket.slice(0, -2) + "xx", "exists"); // not ours
+  assert.equal(google.requests.length, reads);
+  await push(ticket, "exists");
+  assert.deepEqual(await titles(token), ["Pushed meeting"]);
+  assert.equal(google.watched.length, 1, "an unexpired channel is kept");
+
+  await send("POST", "/api/signals/google_calendar/disconnect", token, {});
+  assert.deepEqual(google.stopped, [{ id: google.watched[0].id, resourceId: "res1" }]);
+
+  // If Google refuses the channel, the calendar is still read and the reason is logged.
+  google.refuseWatch = true;
+  const other = await connect("gpush2@example.com");
+  assert.deepEqual(await titles(other), ["Pushed meeting"]);
+  assert.match(errors.join(), /changes are polled: Unauthorized WebHook/);
+  await server.close();
 });

@@ -46,6 +46,8 @@ create table if not exists items (
   unique (connection_id, source_id)
 );
 alter table items add column if not exists starts_at timestamptz;
+-- When the Google or Outlook push subscription runs out.
+alter table connections add column if not exists push_expires_at timestamptz;
 -- Full email text. Adding the column also makes Outlook mail read its past day again.
 do $$ begin
   if not exists (select 1 from information_schema.columns

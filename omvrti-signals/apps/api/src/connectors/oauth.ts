@@ -21,6 +21,7 @@ export type Connection = {
   sync_cursor: string | null;
   expires_at: string | Date | null;
   subscription_id?: string | null;
+  push_expires_at?: string | Date | null;
 };
 
 /** Reads the sign-in state without checking it, to route the callback; `complete` does the real check. */
@@ -39,6 +40,9 @@ export function startedInApp(state = ""): boolean {
   return peek(state).app === true;
 }
 
+/** A push subscription is renewed when less than this is left. */
+const RENEW_BEFORE = 24 * 3600_000;
+
 export abstract class OAuthConnector {
   /** Used in the callback address: /api/oauth/<provider>/callback */
   abstract readonly provider: "google" | "microsoft" | "slack";
@@ -49,6 +53,13 @@ export abstract class OAuthConnector {
 
   private accessTokens = new Map<string, { value: string; expires: number; from: string }>();
   private running = new Set<string>();
+  /** Connections a push arrived for while they were being read. */
+  private again = new Set<string>();
+  private reading = new Set<Promise<unknown>>();
+  private watchAfter = new Map<string, number>();
+  /** Public HTTPS address the provider announces changes to. Without one, it is only polled. */
+  pushUrl?: string;
+  reportError: (error: unknown) => void = console.error;
 
   constructor(
     protected db: Db,
@@ -65,6 +76,58 @@ export abstract class OAuthConnector {
 
   protected tokenParams(_signal: string): Record<string, string> {
     return {};
+  }
+
+  /** Starts or renews the push subscription. Providers that announce changes this way define both. */
+  protected watch?(connection: Connection, accessToken: string): Promise<{ id: string; expires: Date }>;
+  protected unwatch?(id: string, accessToken: string): Promise<void>;
+
+  /** Given to the provider with a subscription and sent back with each push, to show it is ours. */
+  protected ticket(connectionId: string) {
+    return `${connectionId}.${this.sign(`push:${this.provider}:${connectionId}`)}`;
+  }
+
+  /** The connection a push is about, or undefined if it does not come from our subscription. */
+  protected connectionIn(ticket: unknown): string | undefined {
+    if (typeof ticket !== "string" || !ticket.includes(".")) return;
+    const id = ticket.slice(0, ticket.indexOf("."));
+    const expected = Buffer.from(this.ticket(id));
+    const actual = Buffer.from(ticket);
+    if (actual.length === expected.length && timingSafeEqual(actual, expected)) return id;
+  }
+
+  /** Reads a connection because the provider said it changed. Returns at once. */
+  protected readSoon(connectionId: string, first?: () => Promise<unknown>) {
+    const job = (async () => {
+      await first?.();
+      // A read already going may have missed this change, so it is followed by another.
+      if (this.running.has(connectionId)) this.again.add(connectionId);
+      else await this.sync(connectionId);
+    })()
+      .catch(this.reportError)
+      .finally(() => this.reading.delete(job));
+    this.reading.add(job);
+  }
+
+  /** Resolves when reads started by pushes are done. */
+  async pushSettled() {
+    while (this.reading.size) await Promise.all(this.reading);
+  }
+
+  /** A failed subscription must not stop the reading: polling carries on and it is tried again later. */
+  private async keepWatching(connection: Connection, access: string) {
+    const current = connection.push_expires_at ? new Date(connection.push_expires_at).getTime() : 0;
+    if (current - Date.now() > RENEW_BEFORE || (this.watchAfter.get(connection.id) ?? 0) > Date.now()) return;
+    try {
+      const { id, expires } = await this.watch!(connection, access);
+      await this.db.query(
+        "update connections set subscription_id = $2, push_expires_at = $3 where id = $1 and encrypted_token = $4",
+        [connection.id, id, expires, connection.encrypted_token],
+      );
+    } catch (error) {
+      this.watchAfter.set(connection.id, Date.now() + 10 * 60_000);
+      this.reportError(new Error(`${this.label} push was not set up, so changes are polled: ${(error as Error).message}`));
+    }
   }
 
   /** Withdraws access at the provider, where it offers a way to. */
@@ -103,12 +166,13 @@ export abstract class OAuthConnector {
        values ($1, $2, 'connected', $3)
        on conflict (user_id, signal) do update
        set status = 'connected', encrypted_token = $3, sync_cursor = null, subscription_id = null,
-         expires_at = null, updated_at = now()
+         expires_at = null, push_expires_at = null, updated_at = now()
        returning id`,
       [userId, signal, encrypt(result.secret, this.config.key, userId)],
     );
     await audit(this.db, userId, `connect:${signal}`);
 
+    this.watchAfter.delete(id);
     try {
       await this.sync(id);
       return { status: "connected", warning: null };
@@ -148,16 +212,20 @@ export abstract class OAuthConnector {
     this.running.add(connectionId);
     try {
       const [connection] = await this.db.query<Connection>(
-        `select id, user_id, signal, encrypted_token, sync_cursor, expires_at, subscription_id from connections
-         where id = $1 and status = 'connected'`,
+        `select id, user_id, signal, encrypted_token, sync_cursor, expires_at, subscription_id, push_expires_at
+         from connections where id = $1 and status = 'connected'`,
         [connectionId],
       );
       if (!connection || !this.signals.includes(connection.signal)) return;
       const access = await this.accessToken(connection);
-      if (access) await this.pull(connection, access);
+      if (!access) return;
+      // Subscribed before reading, so nothing falls between the two.
+      if (this.pushUrl && this.watch) await this.keepWatching(connection, access);
+      await this.pull(connection, access);
     } finally {
       this.running.delete(connectionId);
     }
+    if (this.again.delete(connectionId)) await this.sync(connectionId);
   }
 
   /** Runs on a timer. Connectors that must not poll (Teams) do nothing until something is due. */
@@ -173,11 +241,20 @@ export abstract class OAuthConnector {
 
   /** Call before the stored token is erased. */
   async revoke(userId: string, signal: string) {
-    const [row] = await this.db.query<{ id: string; encrypted_token: string | null }>(
-      "select id, encrypted_token from connections where user_id = $1 and signal = $2",
+    const [row] = await this.db.query<Connection>(
+      `select id, user_id, signal, encrypted_token, sync_cursor, expires_at, subscription_id from connections
+       where user_id = $1 and signal = $2`,
       [userId, signal],
     );
     if (!row?.encrypted_token) return;
+    if (this.unwatch && row.subscription_id) {
+      try {
+        const access = await this.accessToken(row);
+        if (access) await this.unwatch(row.subscription_id, access);
+      } catch {
+        // The subscription runs out by itself within days.
+      }
+    }
     this.accessTokens.delete(row.id);
     try {
       await this.revokeToken(decrypt(row.encrypted_token, this.config.key, userId));
@@ -201,6 +278,18 @@ export abstract class OAuthConnector {
        where connection_id = $1 and source_id = $2 and title not like 'Cancelled: %'`,
       [connection.id, sourceId, new Date()],
     );
+  }
+
+  /** A change sent to the provider with the access token. */
+  protected async request(method: "POST" | "PATCH" | "DELETE", url: string, accessToken: string, body?: object) {
+    const res = await this.http(url, {
+      method,
+      headers: { authorization: `Bearer ${accessToken}`, ...(body && { "content-type": "application/json" }) },
+      body: body && JSON.stringify(body),
+      // Subscribing waits while the provider checks our webhook.
+      signal: AbortSignal.timeout(30_000),
+    });
+    return { ok: res.ok, status: res.status, body: (await res.json().catch(() => ({}))) as any };
   }
 
   /** A GET with the access token. `status` is returned so providers can handle expired cursors. */

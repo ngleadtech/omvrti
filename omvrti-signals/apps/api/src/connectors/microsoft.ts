@@ -1,8 +1,9 @@
 // Outlook mail and calendar through Microsoft Graph delta queries.
 // The two signals connect separately, so each asks only for the access it needs.
+// On a public address Microsoft also announces changes, and we then run the delta query.
 import { captureItem } from "../core.js";
 import { OAuthConnector, type Connection } from "./oauth.js";
-import { plainText } from "./teams.js";
+import { plainText, type Notification } from "./teams.js";
 
 const GRAPH = "https://graph.microsoft.com/v1.0/me";
 const PERMISSION: Record<string, string> = {
@@ -10,6 +11,13 @@ const PERMISSION: Record<string, string> = {
   outlook_calendar: "Calendars.Read",
 };
 const DAY = 24 * 3600_000;
+const SUBSCRIPTIONS = "https://graph.microsoft.com/v1.0/subscriptions";
+const WATCHED: Record<string, { resource: string; changeType: string }> = {
+  outlook_email: { resource: "me/mailFolders('inbox')/messages", changeType: "created" },
+  outlook_calendar: { resource: "me/events", changeType: "created,updated,deleted" },
+};
+/** Microsoft allows just under three days for Outlook subscriptions. */
+const SUBSCRIPTION_LIFE = 2 * DAY;
 
 type Entry = {
   id: string;
@@ -61,6 +69,48 @@ export class MicrosoftOutlook extends OAuthConnector {
   protected granted(signal: string, scope: string) {
     const names = scope.toLowerCase().split(" ").map((s) => s.replace("https://graph.microsoft.com/", ""));
     return names.includes(PERMISSION[signal].toLowerCase());
+  }
+
+  protected async watch(connection: Connection, access: string) {
+    const expires = new Date(Date.now() + SUBSCRIPTION_LIFE);
+    const expirationDateTime = expires.toISOString();
+    const existing = connection.subscription_id;
+    if (existing) {
+      const url = `${SUBSCRIPTIONS}/${encodeURIComponent(existing)}`;
+      const res = await this.request("PATCH", url, access, { expirationDateTime });
+      if (res.ok) return { id: existing, expires };
+      // Anything but "no such subscription" is a failure; otherwise a new one is made.
+      if (res.status !== 404) throw new Error(res.body.error?.message ?? `Microsoft returned ${res.status}`);
+    }
+    const res = await this.request("POST", SUBSCRIPTIONS, access, {
+      ...WATCHED[connection.signal],
+      notificationUrl: this.pushUrl,
+      lifecycleNotificationUrl: this.pushUrl,
+      clientState: this.ticket(connection.id),
+      expirationDateTime,
+    });
+    if (!res.ok) throw new Error(res.body.error?.message ?? `Microsoft returned ${res.status}`);
+    return { id: res.body.id as string, expires };
+  }
+
+  protected async unwatch(id: string, access: string) {
+    await this.request("DELETE", `${SUBSCRIPTIONS}/${encodeURIComponent(id)}`, access);
+  }
+
+  /** Pushes from Microsoft. Anyone can post to the address, so each must carry our ticket. */
+  receive(notifications: Notification[]) {
+    for (const notification of notifications.slice(0, 100)) {
+      const id = this.connectionIn(notification?.clientState);
+      if (!id) continue;
+      const { lifecycleEvent } = notification;
+      const removed = lifecycleEvent === "subscriptionRemoved";
+      const renew = removed || lifecycleEvent === "reauthorizationRequired";
+      // Marked as due, so the read that follows renews or replaces the subscription.
+      this.readSoon(id, renew ? () => this.db.query(
+        `update connections set push_expires_at = null${removed ? ", subscription_id = null" : ""} where id = $1`,
+        [id],
+      ) : undefined);
+    }
   }
 
   protected async pull(connection: Connection, access: string) {

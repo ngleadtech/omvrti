@@ -1,10 +1,14 @@
-// Google Calendar: incremental sync with Google's sync tokens.
+// Google Calendar: incremental sync with Google's sync tokens. On a public address Google also
+// announces changes (a "watch channel"); the announcement has no details, so we then sync.
+import { randomUUID } from "node:crypto";
 import { captureItem } from "../core.js";
 import { OAuthConnector, type Connection } from "./oauth.js";
 
 const SCOPE = "https://www.googleapis.com/auth/calendar.events.readonly";
 const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 const EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+const STOP_URL = "https://www.googleapis.com/calendar/v3/channels/stop";
+const WEEK = 7 * 24 * 3600_000;
 
 type Event = {
   id: string;
@@ -37,6 +41,30 @@ export class GoogleCalendar extends OAuthConnector {
       body: new URLSearchParams({ token }),
       signal: AbortSignal.timeout(10_000),
     });
+  }
+
+  protected async watch(connection: Connection, access: string) {
+    const { ok, status, body } = await this.request("POST", `${EVENTS_URL}/watch`, access, {
+      id: randomUUID(),
+      type: "web_hook",
+      address: this.pushUrl,
+      token: this.ticket(connection.id),
+    });
+    if (!ok) throw new Error(body.error?.message ?? `Google returned ${status}`);
+    // The channel being replaced is stopped, or it would keep announcing until it runs out.
+    if (connection.subscription_id) await this.unwatch(connection.subscription_id, access).catch(() => {});
+    return { id: `${body.id} ${body.resourceId}`, expires: new Date(Number(body.expiration) || Date.now() + WEEK) };
+  }
+
+  protected async unwatch(channel: string, access: string) {
+    const [id, resourceId] = channel.split(" ");
+    await this.request("POST", STOP_URL, access, { id, resourceId });
+  }
+
+  /** A push from Google. The first one, "sync", only confirms the channel. */
+  receive(ticket: unknown, state: unknown) {
+    const id = this.connectionIn(ticket);
+    if (id && state !== "sync") this.readSoon(id);
   }
 
   protected async pull(connection: Connection, access: string) {

@@ -7,6 +7,8 @@ import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyRequest } from "fastify";
 import { AppError, captureItem, disconnect, getItem, listItems, listSignals, startConnect, type Connector } from "./core.js";
 import { AppleMail } from "./connectors/applemail.js";
+import { GoogleCalendar } from "./connectors/google.js";
+import { MicrosoftOutlook } from "./connectors/microsoft.js";
 import { OAuthConnector, signalInState, startedInApp } from "./connectors/oauth.js";
 import { SlackMessages, type SlackPayload } from "./connectors/slack.js";
 import { TeamsChat, type Notification } from "./connectors/teams.js";
@@ -245,6 +247,38 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
         return reply.code(202).send();
       },
     );
+  }
+
+  // Outlook mail and calendar pushes, checked and answered like the Teams ones.
+  const outlook = connectors.find((c) => c instanceof MicrosoftOutlook);
+  if (outlook?.pushUrl) {
+    app.post<{ Querystring: { validationToken?: string }; Body: { value?: Notification[] } }>(
+      "/api/webhooks/outlook",
+      { config: { rateLimit: { max: 3000, timeWindow: "1 minute" } } },
+      async (req, reply) => {
+        const { validationToken } = req.query;
+        if (validationToken !== undefined) return reply.type("text/plain; charset=utf-8").send(validationToken);
+        outlook.receive(Array.isArray(req.body?.value) ? req.body.value : []);
+        return reply.code(202).send();
+      },
+    );
+  }
+
+  const google = connectors.find((c) => c instanceof GoogleCalendar);
+  if (google?.pushUrl) {
+    app.register(async (scope) => {
+      // Everything Google sends is in the headers, whatever body type it names.
+      scope.removeAllContentTypeParsers();
+      scope.addContentTypeParser("*", { parseAs: "string" }, (_req, body, done) => done(null, body));
+      scope.post(
+        "/api/webhooks/google",
+        { config: { rateLimit: { max: 3000, timeWindow: "1 minute" } } },
+        async (req, reply) => {
+          google.receive(req.headers["x-goog-channel-token"], req.headers["x-goog-resource-state"]);
+          return reply.code(200).send();
+        },
+      );
+    });
   }
 
   const slack = connectors.find((c) => c instanceof SlackMessages);

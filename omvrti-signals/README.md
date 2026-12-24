@@ -25,8 +25,8 @@ Checks: `npm test` and `npm run typecheck`. To test against a PostgreSQL server,
 
 | Signal or surface | How | State |
 | --- | --- | --- |
-| Google Calendar | Checked every 30 seconds | Works |
-| Outlook email, Outlook Calendar | Checked every 30 seconds; email keeps the full text | Works; full text not yet tried live |
+| Google Calendar | Pushed by Google on a public address, with a check every 30 seconds as backup | Polling works; push tried only against a simulated Google |
+| Outlook email, Outlook Calendar | Pushed by Microsoft on a public address, with a check every 30 seconds as backup; email keeps the full text | Polling works; push and full text not yet tried live |
 | Slack | Pushed by Slack when a signing secret is set; otherwise checked every 30 seconds | Polling works; push tried only against a simulated Slack |
 | Microsoft Teams chat | Microsoft notifies the server | Simulator only |
 | Apple Mail (iCloud) | Checked every 60 seconds with an app-specific password; keeps the full text | Simulator only |
@@ -65,6 +65,8 @@ To have Slack push messages instead of being polled:
 3. Under **Subscribe to events on behalf of users**, add `message.channels`, `message.groups`, `message.im` and `message.mpim`, then save.
 
 Everything is still read in full every 5 minutes, to catch anything Slack did not deliver.
+
+Google and Outlook push need no setup. When the server has a public HTTPS address (`PUBLIC_URL`, or Render's own), each connected Google Calendar and Outlook account is subscribed within 30 seconds, and the subscription is renewed before it runs out. Google calls `/api/webhooks/google` and Microsoft calls `/api/webhooks/outlook`. A push only says that something changed; the server then reads the change as it does when polling. If a subscription is refused, the log says why and polling carries on.
 
 ## Teams chat
 
@@ -151,7 +153,7 @@ mv .github/workflows/ci.yml ../.github/workflows/omvrti-signals.yml
 
 ## Known limits
 
-- Google and Outlook are polled every 30 seconds. Teams chat and Slack (with a signing secret) push their messages. The screen asks the server every 5 seconds.
+- Google and Outlook announce changes to a public HTTPS server and are also checked every 30 seconds, so a missed push costs at most one check. How fast a push arrives is up to the provider: Microsoft quotes under a minute on average and up to 3 minutes for mail. Teams chat and Slack (with a signing secret) push their messages. The screen asks the server every 5 seconds.
 - Slack names only one person on each event, so every other connected member costs one history read per message. Larger workspaces need `apps.event.authorizations.list` and a job queue.
 - Apple Mail covers the iCloud Inbox only; other mailboxes on an iPhone are not reached.
 - Calls are captured only while the Android app is open, and at most 200 from the past day.
