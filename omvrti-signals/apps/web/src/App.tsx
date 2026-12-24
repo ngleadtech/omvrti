@@ -1,10 +1,12 @@
 import { App as NativeApp } from "@capacitor/app";
 import { Browser } from "@capacitor/browser";
 import { Capacitor } from "@capacitor/core";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { api, API_URL, setToken, signedIn, oauthReturn } from "./api";
 import { inTeams, openFromTeams } from "./teams";
 import { callCapture, canReadCalls, sendRecentCalls } from "./calls";
+import { Icon, lookOf, type IconName } from "./icons";
+import { SignalMap } from "./SignalMap";
 
 type Signal = { id: string; name: string; category: string; available: boolean; provider?: string; status: string };
 type Item = {
@@ -14,6 +16,7 @@ type Item = {
   starts_at: string | null;
   title: string;
   snippet: string;
+  kind: string;
   has_body: boolean;
 };
 
@@ -71,26 +74,52 @@ function Auth({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <main>
-      <h1>Omvrti Signals</h1>
-      <form onSubmit={submit} className="card">
-        <label>
-          Email
-          <input name="email" type="email" autoComplete="email" required />
-        </label>
-        <label>
-          Password (10 characters or more)
-          <input name="password" type="password" minLength={10} required
-            autoComplete={mode === "login" ? "current-password" : "new-password"} />
-        </label>
-        {oauthReturn.get() && <p>Sign in to finish connecting your account.</p>}
-        {error && <p className="error">{error}</p>}
-        <button>{mode === "login" ? "Sign in" : "Create account"}</button>
-      </form>
-      <button className="link" onClick={() => (setMode(mode === "login" ? "register" : "login"), setError(""))}>
-        {mode === "login" ? "New here? Create an account" : "Have an account? Sign in"}
-      </button>
-    </main>
+    <div className="auth">
+      <Band>
+        <h2 className="hero-title">Everything that reaches you, in one place.</h2>
+        <p className="hero-note left">Calendar, email, messages and calls, captured as they arrive.</p>
+        <SignalMap lit={() => true} label="Eight sources feeding one place">
+          <Icon name="spark" size={30} />
+        </SignalMap>
+      </Band>
+      <main>
+        <form onSubmit={submit} className="card">
+          <label>
+            Email
+            <input name="email" type="email" autoComplete="email" required />
+          </label>
+          <label>
+            Password (10 characters or more)
+            <input name="password" type="password" minLength={10} required
+              autoComplete={mode === "login" ? "current-password" : "new-password"} />
+          </label>
+          {oauthReturn.get() && <p>Sign in to finish connecting your account.</p>}
+          {error && <p className="error">{error}</p>}
+          <button className="wide">{mode === "login" ? "Sign in" : "Create account"}</button>
+        </form>
+        <button className="link" onClick={() => (setMode(mode === "login" ? "register" : "login"), setError(""))}>
+          {mode === "login" ? "New here? Create an account" : "Have an account? Sign in"}
+        </button>
+      </main>
+    </div>
+  );
+}
+
+/** The coloured band across the top of every screen. */
+function Band({ action, children }: { action?: React.ReactNode; children?: React.ReactNode }) {
+  return (
+    <div className="hero">
+      <div className="hero-inner">
+        <header className="topbar">
+          <h1 className="brand">
+            <span className="brand-mark"><Icon name="wave" size={20} /></span>
+            Omvrti Signals
+          </h1>
+          {action}
+        </header>
+        {children}
+      </div>
+    </div>
   );
 }
 
@@ -100,12 +129,19 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
   const [items, setItems] = useState<Item[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  // Items that appeared since the last check are highlighted once.
+  const [fresh, setFresh] = useState<Set<string>>(new Set());
+  const seen = useRef<Set<string> | null>(null);
 
   const refresh = useCallback(async () => {
     try {
       const [s, feed] = await Promise.all([api<Signal[]>("/signals"), api<{ items: Item[] }>("/items")]);
       setSignals(s);
       setItems(feed.items);
+      setFresh(new Set(feed.items.filter((i) => seen.current && !seen.current.has(i.id)).map((i) => i.id)));
+      seen.current = new Set(feed.items.map((i) => i.id));
+      setLoaded(true);
       setError("");
     } catch (e) {
       setError((e as Error).message);
@@ -141,34 +177,113 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
   }, [phoneConnected]);
 
   const name = (id: string) => signals.find((s) => s.id === id)?.name ?? id;
+  const connected = signals.filter((s) => s.status === "connected");
+  const days = byDay(items);
 
   return (
-    <main>
-      <header>
-        <h1>Omvrti Signals</h1>
-        <button className="link" onClick={onSignOut}>Sign out</button>
-      </header>
-      <nav>
-        <button aria-pressed={tab === "signals"} onClick={() => setTab("signals")}>Signals</button>
-        <button aria-pressed={tab === "feed"} onClick={() => setTab("feed")}>Captured ({items.length})</button>
-      </nav>
-      {notice && <p className="error">{notice}</p>}
-      {error && <p className="error">{error}</p>}
-      {tab === "signals" &&
-        signals.map((s) => <SignalCard key={s.id} signal={s} onChange={refresh} />)}
-      {tab === "signals" && <AssistantCard />}
-      {tab === "feed" && items.length === 0 && <p className="muted">Nothing captured yet.</p>}
-      {tab === "feed" &&
-        items.map((i) => (
-          <article key={i.id} className="card">
-            <strong>{i.title}</strong>
-            {i.starts_at && <p>Starts {new Date(i.starts_at).toLocaleString()}</p>}
-            {i.snippet && <p>{i.snippet}</p>}
-            {i.has_body && <FullEmail id={i.id} />}
-            <small>{name(i.signal)} · {new Date(i.occurred_at).toLocaleString()}</small>
-          </article>
-        ))}
-    </main>
+    <>
+      <Band action={<button className="link" onClick={onSignOut}>Sign out</button>}>
+        {tab === "signals" && (
+          <>
+            <SignalMap
+              lit={(id) => connected.some((s) => s.id === id)}
+              label={`${connected.length} of ${signals.length || 8} sources connected: ${connected.map((s) => s.name).join(", ") || "none"}`}
+            >
+              <strong>{connected.length}/{signals.length || 8}</strong>
+              <span>connected</span>
+            </SignalMap>
+            <p className="hero-note">
+              {!loaded ? "Loading your sources" : connected.length ? "Lit sources are capturing." : "Connect a source to start capturing."}
+            </p>
+          </>
+        )}
+      </Band>
+      <main>
+        <nav className="tabs">
+          <button aria-pressed={tab === "signals"} onClick={() => setTab("signals")}>Signals</button>
+          <button aria-pressed={tab === "feed"} onClick={() => setTab("feed")}>
+            Captured <span className="count">{items.length}</span>
+          </button>
+        </nav>
+        {notice && <p className="error notice">{notice}</p>}
+        {error && <p className="error notice">{error}</p>}
+
+        {/* Kept on screen when hidden, so a form being filled in is not lost. */}
+        <div hidden={tab !== "signals"}>
+          {[...new Set(signals.map((s) => s.category))].map((category) => (
+            <section key={category} className="group">
+              <h2>{category}</h2>
+              <div className="stack signals">
+                {signals.filter((s) => s.category === category).map((s) => (
+                  <SignalCard key={s.id} signal={s} onChange={refresh} />
+                ))}
+              </div>
+            </section>
+          ))}
+          <AssistantCard />
+        </div>
+
+        {tab === "feed" && loaded && items.length === 0 && (
+          <div className="card empty tone-email">
+            <span className="badge"><Icon name="mail" size={32} /></span>
+            <h2>Nothing captured yet</h2>
+            <p className="muted">Connect a source and new items appear here within a minute.</p>
+            <button onClick={() => setTab("signals")}>Choose a source</button>
+          </div>
+        )}
+        {tab === "feed" &&
+          days.map(([day, entries]) => (
+            <section key={day}>
+              <h2 className="day">{day}</h2>
+              <ol className="feed">
+                {entries.map((i) => (
+                  <Entry key={i.id} item={i} source={name(i.signal)} fresh={fresh.has(i.id)} />
+                ))}
+              </ol>
+            </section>
+          ))}
+      </main>
+    </>
+  );
+}
+
+/** Items arrive newest first; this labels each run of them with its day. */
+function byDay(items: Item[]): [string, Item[]][] {
+  const today = new Date().toDateString();
+  const yesterday = new Date(Date.now() - 24 * 3600_000).toDateString();
+  const groups = new Map<string, Item[]>();
+  for (const item of items) {
+    const date = new Date(item.occurred_at);
+    const key = date.toDateString();
+    const label = key === today ? "Today" : key === yesterday ? "Yesterday"
+      : date.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+    groups.set(label, [...(groups.get(label) ?? []), item]);
+  }
+  return [...groups];
+}
+
+const KIND_ICONS: Record<string, IconName> = { call: "phone", voice_note: "wave" };
+
+function Entry({ item, source, fresh }: { item: Item; source: string; fresh: boolean }) {
+  const look = lookOf(item.signal);
+  return (
+    <li className={`entry tone-${look.tone}${fresh ? " fresh" : ""}`}>
+      <span className="badge"><Icon name={KIND_ICONS[item.kind] ?? look.icon} size={20} /></span>
+      <article className="card">
+        <h3>{item.title}</h3>
+        {item.starts_at && (
+          <span className="starts">
+            Starts {new Date(item.starts_at).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
+          </span>
+        )}
+        {item.snippet && <p className="snippet">{item.snippet}</p>}
+        {item.has_body && <FullEmail id={item.id} />}
+        <div className="when">
+          <b>{source}</b>
+          <time dateTime={item.occurred_at}>{new Date(item.occurred_at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time>
+        </div>
+      </article>
+    </li>
   );
 }
 
@@ -200,6 +315,7 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
   const connected = signal.status === "connected";
   const expired = signal.status === "needs_reconnect";
   const takesNotes = ["apple_siri", "android_voice"].includes(signal.id);
+  const look = lookOf(signal.id);
 
   async function run(action: () => Promise<unknown>) {
     try {
@@ -268,19 +384,22 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
   }
 
   return (
-    <section className="card">
-      <div className="row">
-        <div>
-          <strong>{signal.name}</strong>
-          <small>{signal.category} · {!signal.available ? (signal.provider ? "Needs server setup" : "Coming next") : connected ? "Connected" : expired ? "Reconnect needed" : "Not connected"}</small>
+    <section className={`card signal tone-${look.tone}${connected ? " on" : ""}`}>
+      <div className="signal-head">
+        <span className="badge"><Icon name={look.icon} /></span>
+        <div className="signal-name">
+          {signal.name}
+          <span className={`state${connected ? " good" : expired ? " warn" : ""}`}>
+            {!signal.available ? (signal.provider ? "Needs server setup" : "Coming next") : connected ? "Connected" : expired ? "Reconnect needed" : "Not connected"}
+          </span>
         </div>
         {signal.available && !connected && <button onClick={connect}>{expired ? "Reconnect" : "Connect"}</button>}
-        {(connected || expired) && !leaving && <button onClick={() => setLeaving(true)}>Disconnect</button>}
+        {(connected || expired) && !leaving && <button className="quiet" onClick={() => setLeaving(true)}>Disconnect</button>}
       </div>
       {leaving && (
         <div className="row">
-          <button onClick={() => disconnect(false)}>Keep captured items</button>
-          <button onClick={() => disconnect(true)}>Delete them</button>
+          <button className="quiet" onClick={() => disconnect(false)}>Keep captured items</button>
+          <button className="danger" onClick={() => disconnect(true)}>Delete them</button>
           <button className="link" onClick={() => setLeaving(false)}>Cancel</button>
         </div>
       )}
@@ -345,14 +464,17 @@ function AssistantCard() {
   useEffect(() => void call("/assistant-key"), [call]);
 
   return (
-    <section className="card">
-      <strong>Glean and other AI assistants</strong>
+    <section className="card tone-messaging">
+      <div className="signal-head">
+        <span className="badge"><Icon name="spark" /></span>
+        <h2 className="signal-name">Glean and other AI assistants</h2>
+      </div>
       <p>Server address: <code>{API_URL || location.origin}/mcp</code></p>
       <small>{expiresAt ? `A key is active until ${new Date(expiresAt).toLocaleDateString()}` : "No key yet"}</small>
       {key && <p>Copy this key now, as it is shown once:<br /><code>{key}</code></p>}
       <div className="row">
         <button onClick={() => call("/assistant-key", {})}>{expiresAt ? "Replace key" : "Create key"}</button>
-        {expiresAt && <button onClick={() => call("/assistant-key/revoke", {})}>Revoke key</button>}
+        {expiresAt && <button className="danger" onClick={() => call("/assistant-key/revoke", {})}>Revoke key</button>}
       </div>
       <small>Anyone with the key can read your captured items and connect or disconnect signals.</small>
       {error && <p className="error">{error}</p>}
