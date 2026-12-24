@@ -160,8 +160,10 @@ test("Teams chat: subscribes, catches up once, then captures what Microsoft send
 test("Teams chat: a failed subscription is reported and not retried at once", async () => {
   const token = await register("teams-fail@example.com");
   ms.failSubscribe = "Subscription validation request failed";
+  ms.history = [message("9", "<p>Sent before connecting</p>")];
   const res = (await connect(token)).json();
   assert.match(res.warning, /validation request failed/);
+  assert.equal((await feed(token)).length, 1);
   const before = ms.calls.length;
   await teams.syncAll((e) => assert.fail(String(e)));
   assert.equal(ms.calls.length, before);

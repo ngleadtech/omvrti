@@ -27,7 +27,7 @@ Checks: `npm test` and `npm run typecheck`. To test against a PostgreSQL server,
 | --- | --- | --- |
 | Google Calendar | Checked every 30 seconds | Works |
 | Outlook email, Outlook Calendar | Checked every 30 seconds; email keeps the full text | Works; full text not yet tried live |
-| Slack | Checked every 30 seconds | Works |
+| Slack | Pushed by Slack when a signing secret is set; otherwise checked every 30 seconds | Polling works; push tried only against a simulated Slack |
 | Microsoft Teams chat | Microsoft notifies the server | Simulator only |
 | Apple Mail (iCloud) | Checked every 60 seconds with an app-specific password; keeps the full text | Simulator only |
 | Apple Siri (substitute) | Notes typed or dictated in the app, or sent by an Apple Shortcut | Shortcut not yet tested |
@@ -57,6 +57,14 @@ On Render: **New > Blueprint**, pick this repository (set **Blueprint Path** to 
 On another host: build with `npm ci --include=dev && npm run build`, start with `npm start`, and set the variables in `.env.example`. The server creates its tables on start.
 
 For Slack, create an app in your own workspace and add these **User Token Scopes**: `channels:history, groups:history, im:history, mpim:history, channels:read, groups:read, im:read, mpim:read, users:read`.
+
+To have Slack push messages instead of being polled:
+
+1. Copy the **Signing Secret** from the Slack app's **Basic Information** page into `SLACK_SIGNING_SECRET` on the server, and let it restart.
+2. In **Event Subscriptions**, turn events on and set the Request URL to `PUBLIC_URL/api/webhooks/slack`.
+3. Under **Subscribe to events on behalf of users**, add `message.channels`, `message.groups`, `message.im` and `message.mpim`, then save.
+
+Everything is still read in full every 5 minutes, to catch anything Slack did not deliver.
 
 ## Teams chat
 
@@ -143,7 +151,8 @@ mv .github/workflows/ci.yml ../.github/workflows/omvrti-signals.yml
 
 ## Known limits
 
-- Google, Outlook and Slack are polled every 30 seconds; only Teams chat uses push notifications.
+- Google and Outlook are polled every 30 seconds. Teams chat and Slack (with a signing secret) push their messages. The screen asks the server every 5 seconds.
+- Slack names only one person on each event, so every other connected member costs one history read per message. Larger workspaces need `apps.event.authorizations.list` and a job queue.
 - Apple Mail covers the iCloud Inbox only; other mailboxes on an iPhone are not reached.
 - Calls are captured only while the Android app is open, and at most 200 from the past day.
 - Accounts are checked one after another, which suits a demonstration, not many users.

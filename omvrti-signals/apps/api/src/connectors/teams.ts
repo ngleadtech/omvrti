@@ -106,8 +106,10 @@ export class TeamsChat extends OAuthConnector {
 
     try {
       cursor.userId ??= (await this.graph(connection, access, "GET", "/me?$select=id")).id as string;
-      // Subscribe before reading, so nothing falls between the two.
-      if (renew) await this.subscribe(connection, access, cursor.userId);
+      // Subscribe before reading, so nothing falls between the two. If Microsoft refuses the
+      // subscription, the chats are still read; the refusal is reported afterwards.
+      let refused: unknown;
+      if (renew) await this.subscribe(connection, access, cursor.userId).catch((error) => (refused = error));
       if (catchUp) {
         const since = Math.max(cursor.readAt ?? Date.now() - DAY, Date.now() - 7 * DAY);
         // Saved first: a failed read waits for tomorrow instead of repeating every few seconds.
@@ -119,6 +121,9 @@ export class TeamsChat extends OAuthConnector {
       } else {
         delete cursor.retryAt;
         await this.saveCursor(connection, JSON.stringify(cursor));
+      }
+      if (refused) {
+        throw new Error(`Past messages were read, but new ones will not arrive yet: ${(refused as Error).message}`);
       }
     } catch (error) {
       cursor.retryAt = Date.now() + 10 * 60_000;

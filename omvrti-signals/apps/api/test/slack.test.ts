@@ -1,5 +1,6 @@
 // Exercises the Slack connector against a simulated Slack.
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { after, before, test } from "node:test";
 import { buildApp } from "../src/app.js";
 import { SlackMessages } from "../src/connectors/slack.js";
@@ -13,17 +14,27 @@ const slack = {
   revoked: 0,
   dead: false,
   scope: SCOPES,
+  history: 0,
 };
 const now = Math.floor(Date.now() / 1000);
 
-const fakeFetch = (async (input: string | URL) => {
+const fakeFetch = (async (input: string | URL, init?: RequestInit) => {
   const url = new URL(input);
   const method = url.pathname.split("/").pop()!;
   if (method === "oauth.v2.access") {
-    return Response.json({ ok: true, authed_user: { id: "U1", access_token: "xoxp-secret", scope: slack.scope } });
+    const code = (init!.body as URLSearchParams).get("code");
+    const user = code === "c" ? "U1" : code;
+    return Response.json({ ok: true, authed_user: { id: user, access_token: `xoxp-${user}`, scope: slack.scope } });
   }
   if (method === "auth.revoke") return slack.revoked++, Response.json({ ok: true });
   if (slack.dead) return Response.json({ ok: false, error: "token_revoked" });
+  if (method === "auth.test") {
+    const user = String(new Headers(init!.headers).get("authorization")).split("-")[1];
+    return Response.json({ ok: true, team_id: "T1", user_id: user });
+  }
+  if (method === "conversations.info") {
+    return Response.json({ ok: true, channel: { id: url.searchParams.get("channel"), name: "new-room" } });
+  }
   if (method === "users.info") {
     return Response.json({ ok: true, user: { real_name: url.searchParams.get("user") === "U2" ? "Asha" : "Me", profile: {} } });
   }
@@ -36,9 +47,12 @@ const fakeFetch = (async (input: string | URL) => {
     });
   }
   const oldest = url.searchParams.get("oldest")!;
+  const latest = url.searchParams.get("latest");
   slack.oldest.push(oldest);
+  slack.history++;
   const all = slack.messages[url.searchParams.get("channel")!] ?? [];
-  return Response.json({ ok: true, messages: all.filter((m: any) => Number(m.ts) > Number(oldest)) });
+  const wanted = (m: any) => (latest ? m.ts === latest : Number(m.ts) > Number(oldest));
+  return Response.json({ ok: true, messages: all.filter(wanted) });
 }) as typeof fetch;
 
 let db: Db;
@@ -111,4 +125,73 @@ test("Slack: missing access is refused, a revoked token asks to reconnect", asyn
   slack.dead = true;
   await syncAll();
   assert.equal(await status(token), "needs_reconnect");
+});
+
+test("Slack push: signed events only, stored at once, shared only with members", async () => {
+  await db.query("delete from connections where signal = 'slack'");
+  Object.assign(slack, { dead: false, scope: SCOPES, messages: {} });
+  const secret = "signing-secret";
+  const pushed = new SlackMessages(
+    db,
+    { clientId: "id", clientSecret: "secret", redirectUri: "https://x/cb", key: Buffer.alloc(32, 5) },
+    fakeFetch,
+    secret,
+    (error) => assert.fail(String(error)),
+  );
+  const server = await buildApp({ db, jwtSecret: "s".repeat(40), connectors: [pushed], appUrl: "https://x" });
+  const send = (body: object, { key = secret, age = 0 } = {}) => {
+    const payload = JSON.stringify(body);
+    const time = String(Math.floor(Date.now() / 1000) - age);
+    const signature = "v0=" + createHmac("sha256", key).update(`v0:${time}:${payload}`).digest("hex");
+    return server.inject({
+      method: "POST",
+      url: "/api/webhooks/slack",
+      payload,
+      headers: { "content-type": "application/json", "x-slack-request-timestamp": time, "x-slack-signature": signature },
+    });
+  };
+  const join = async (email: string, user: string) => {
+    const token = (await server.inject({ method: "POST", url: "/api/auth/register", payload: { email, password: "test-password-1" } })).json().token;
+    const headers = { authorization: `Bearer ${token}` };
+    const { authUrl } = (await server.inject({ method: "POST", url: "/api/signals/slack/connect", headers })).json();
+    const state = new URL(authUrl).searchParams.get("state")!;
+    const done = await server.inject({ method: "POST", url: "/api/oauth/slack/complete", headers, payload: { code: user, state } });
+    assert.equal(done.json().warning, null);
+    return async () => (await server.inject({ method: "GET", url: "/api/items", headers })).json().items as any[];
+  };
+
+  assert.deepEqual((await send({ type: "url_verification", challenge: "abc" })).json(), { challenge: "abc" });
+  assert.equal((await send({ type: "url_verification" }, { key: "wrong" })).statusCode, 401);
+  assert.equal((await send({ type: "url_verification" }, { age: 600 })).statusCode, 401);
+
+  const first = await join("push1@example.com", "U1");
+  const second = await join("push2@example.com", "U3");
+
+  const message = { type: "message", channel: "C1", ts: `${now}.000200`, user: "U2", text: "Landing at 5" };
+  const event = (over: object = {}) => ({
+    type: "event_callback", team_id: "T1", authorizations: [{ user_id: "U1" }], event: { ...message, ...over },
+  });
+  slack.messages.C1 = [message]; // what the other member's own history read returns
+  slack.history = 0;
+  assert.equal((await send(event())).statusCode, 200);
+  await send(event()); // Slack retries; still stored once
+  await pushed.settled();
+  for (const feed of [first, second]) {
+    assert.deepEqual((await feed()).map((i) => [i.title, i.snippet]), [["#travel", "Asha: Landing at 5"]]);
+  }
+  assert.equal(slack.history, 2, "history is read only for the person the event does not name");
+
+  // A conversation the second person is not in, a thread reply, and another workspace.
+  await send(event({ channel: "G9", ts: `${now + 2}.000300` }));
+  await send(event({ ts: `${now}.000400`, thread_ts: message.ts }));
+  await send({ ...event({ ts: `${now}.000500` }), team_id: "T2" });
+  await pushed.settled();
+  assert.deepEqual((await first()).map((i) => i.title), ["#new-room", "#travel"]);
+  assert.equal((await second()).length, 1);
+
+  // Just read in full, so the timer asks Slack nothing until the backup is due.
+  slack.history = 0;
+  await pushed.syncAll((error) => assert.fail(String(error)));
+  assert.equal(slack.history, 0);
+  await server.close();
 });

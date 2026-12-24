@@ -42,3 +42,5 @@ services:
         sync: false
       - key: SLACK_CLIENT_SECRET
         sync: false
+      - key: SLACK_SIGNING_SECRET
+        sync: false

@@ -56,7 +56,7 @@ if (microsoftConfig && publicUrl.startsWith("https://")) {
   connectors.push(new TeamsChat(db, microsoftConfig, `${publicUrl}/api/webhooks/teams`));
 }
 const slackConfig = oauthConfig("slack");
-if (slackConfig) connectors.push(new SlackMessages(db, slackConfig));
+if (slackConfig) connectors.push(new SlackMessages(db, slackConfig, fetch, env.SLACK_SIGNING_SECRET));
 
 const app = await buildApp({
   connectors,

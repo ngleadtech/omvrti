@@ -8,6 +8,7 @@ import Fastify, { type FastifyRequest } from "fastify";
 import { AppError, captureItem, disconnect, getItem, listItems, listSignals, startConnect, type Connector } from "./core.js";
 import { AppleMail } from "./connectors/applemail.js";
 import { OAuthConnector, signalInState, startedInApp } from "./connectors/oauth.js";
+import { SlackMessages, type SlackPayload } from "./connectors/slack.js";
 import { TeamsChat, type Notification } from "./connectors/teams.js";
 import type { Db } from "./db.js";
 import { registerMcp } from "./mcp.js";
@@ -244,6 +245,27 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
         return reply.code(202).send();
       },
     );
+  }
+
+  const slack = connectors.find((c) => c instanceof SlackMessages);
+  if (slack?.push) {
+    // Its own scope: the signature is checked against the exact text Slack sent.
+    app.register(async (scope) => {
+      scope.removeAllContentTypeParsers();
+      scope.addContentTypeParser("application/json", { parseAs: "string" }, (_req, body, done) => done(null, body));
+      scope.post<{ Body: string }>(
+        "/api/webhooks/slack",
+        { config: { rateLimit: { max: 3000, timeWindow: "1 minute" } } },
+        async (req, reply) => {
+          const { "x-slack-request-timestamp": time, "x-slack-signature": signature } = req.headers;
+          if (!slack.signed(req.body, time, signature)) throw new AppError(401, "Not signed by Slack");
+          const payload: SlackPayload = JSON.parse(req.body);
+          if (payload.type === "url_verification") return { challenge: payload.challenge };
+          if (payload.type === "event_callback") slack.notify(payload);
+          return reply.code(200).send();
+        },
+      );
+    });
   }
 
   // Apple Mail: the app-specific password comes from the signed-in person's own screen.

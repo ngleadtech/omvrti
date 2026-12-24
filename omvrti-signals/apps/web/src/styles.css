@@ -172,3 +172,6 @@ code { overflow-wrap: anywhere; background: var(--page); border-radius: 5px; pad
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* iPhones zoom the page when a field with text under 16px is tapped. */
+input { font-size: 1rem; }
