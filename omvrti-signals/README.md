@@ -1,6 +1,6 @@
 # Omvrti Signals
 
-An MVP that captures calendar events, email, messages and voice notes into one database: accounts (up to 100), connect and disconnect, and a captured-items feed, in the browser, in Microsoft Teams and through an AI assistant.
+An MVP that captures calendar events, email, messages, phone calls and voice notes into one database: accounts (up to 100), connect and disconnect, and a captured-items feed, in the browser, on Android and iPhone, in Microsoft Teams and through an AI assistant.
 
 ## Run it (Node 20.19 or newer)
 
@@ -29,14 +29,20 @@ Checks: `npm test` and `npm run typecheck`. To test against a PostgreSQL server,
 | Outlook email, Outlook Calendar | Checked every 30 seconds; email keeps the full text | Works; full text not yet tried live |
 | Slack | Checked every 30 seconds | Works |
 | Microsoft Teams chat | Microsoft notifies the server | Simulator only |
-| Apple Siri, Android voice notes (substitutes) | Typed or dictated in the app, or posted to `/api/ingest` | Siri Shortcut and phone not yet tested |
-| Apple Mail | | Not built |
+| Apple Mail (iCloud) | Checked every 60 seconds with an app-specific password; keeps the full text | Simulator only |
+| Apple Siri (substitute) | Notes typed or dictated in the app, or sent by an Apple Shortcut | Shortcut not yet tested |
+| Android phone | Call log, read by the Android app; also voice notes | Not yet tested on a phone |
 | Web app, Teams tab | Same React screens | Works |
 | MCP server | For Glean and other assistants | Works with MCP Inspector; not connected to Glean |
 | Android app | Capacitor | Not yet tested on a phone |
-| iPhone app, call history | | Not built |
+| iPhone app | Capacitor | Project generated; not yet built in Xcode |
+| iPhone call history | iOS gives apps no access to it | Not possible |
 
-## Siri, without an iPhone app
+## Apple Mail
+
+Needs only `TOKEN_ENCRYPTION_KEY` on the server. Create an app-specific password at account.apple.com (**Sign-In and Security > App-Specific Passwords**; the account needs two-factor authentication), then connect **Apple Mail (iCloud)** in the app with your iCloud address and that password. The password is stored encrypted, is never sent to AI assistants, and can be revoked at Apple. It gives access to more than reading mail, which is why the server only opens the Inbox read-only; use a test account.
+
+## Siri
 
 Connect **Apple Siri voice notes**, open **Send notes from a Shortcut** and copy the token. In the iPhone Shortcuts app, create a shortcut with **Dictate Text**, then **Get Contents of URL**: `POST https://<host>/api/ingest`, header `Authorization: Bearer <token>`, JSON body with a text field `text` set to the dictated text. Say its name to Siri.
 
@@ -82,9 +88,28 @@ In Android Studio, choose your phone and press Run. To make an APK to share: **B
 
 Sign-in opens in the phone's browser and returns through `ai.omvrti.signals://`, declared in `android/app/src/main/AndroidManifest.xml`.
 
-## iOS
+**Call log:** connect **Android calls and voice notes**, then tap **Capture my call log** and allow access. Numbers, names, times and durations of the past day's calls are saved, and new ones are sent while the app is open. The code is `CallLogPlugin.java`. Install through Android Studio over USB: Android may refuse call log access to an APK installed from a file, and Google Play allows this permission only for a few kinds of app, so this is for demonstration.
 
-Not set up yet: `npx cap add ios`, then register the `ai.omvrti.signals` URL scheme.
+## iPhone
+
+On a Mac with Xcode 26 or newer. From `apps/web`:
+
+```bash
+VITE_API_URL=https://your-app.example.com npm run build
+npx cap sync ios
+npx cap open ios
+```
+
+In Xcode: select the **App** target, **Signing & Capabilities**, choose your Apple ID as the **Team** (a free Personal Team works; change the bundle identifier if Xcode says it is taken). Plug in the iPhone, pick it as the destination and press Run. The first time, turn on **Developer Mode** (Settings > Privacy & Security) and trust your developer certificate (Settings > General > VPN & Device Management). An app signed with a free account stops opening after 7 days; run it again from Xcode to renew it.
+
+## CI
+
+`.github/workflows/ci.yml` runs the checks and tests, builds a debug APK, and can compile the iPhone app. GitHub runs workflows only from the repository's top folder, so move it there once:
+
+```bash
+mkdir -p ../.github/workflows
+mv .github/workflows/ci.yml ../.github/workflows/omvrti-signals.yml
+```
 
 ## Layout
 
@@ -95,9 +120,11 @@ Not set up yet: `npx cap add ios`, then register the `ai.omvrti.signals` URL sch
 - `apps/api/src/connectors/microsoft.ts` - Outlook mail and calendar
 - `apps/api/src/connectors/teams.ts` - Teams chats, pushed by Microsoft
 - `apps/api/src/connectors/slack.ts` - Slack messages
+- `apps/api/src/connectors/applemail.ts` - iCloud mail over IMAP
 - `apps/api/src/signals.ts` - the eight signals
 - `apps/api/src/db.ts` - schema and database access
 - `apps/web/src` - React screens
+- `apps/web/android`, `apps/web/ios` - the two phone app projects
 
 ## API
 
@@ -107,7 +134,9 @@ Not set up yet: `npx cap add ios`, then register the `ai.omvrti.signals` URL sch
 | `GET /api/signals` | Status of the eight signals |
 | `POST /api/signals/:id/connect`, `/disconnect` | Disconnect takes `{"deleteData": true}` to erase items |
 | `GET /api/oauth/:provider/callback`, `POST /api/oauth/:provider/complete` | Provider sign-in |
+| `POST /api/signals/apple_mail/credentials` | Connect iCloud mail with an app-specific password |
 | `POST /api/signals/:id/notes` | Save a note from the signed-in app |
+| `POST /api/signals/android_voice/calls` | Calls sent by the Android app |
 | `POST /api/ingest` | Save a note using a connection's own token |
 | `GET /api/items?limit=&cursor=` | Captured items, newest first |
 | `GET /api/items/:id` | One item with its full text |
@@ -115,15 +144,17 @@ Not set up yet: `npx cap add ios`, then register the `ai.omvrti.signals` URL sch
 ## Known limits
 
 - Google, Outlook and Slack are polled every 30 seconds; only Teams chat uses push notifications.
-- The CI workflow sits in this subfolder, so GitHub does not run it yet; it needs to move to the repository root.
+- Apple Mail covers the iCloud Inbox only; other mailboxes on an iPhone are not reached.
+- Calls are captured only while the Android app is open, and at most 200 from the past day.
+- Accounts are checked one after another, which suits a demonstration, not many users.
+- Sign-ins last 7 days and cannot be withdrawn from the server before then. Rate limits count per network address.
 - Outlook mail covers new messages in the Inbox from the last day onward. The subject, sender and full message text (up to 100,000 characters) are stored, not attachments. The text is not encrypted in the database.
 - Outlook Calendar covers the next 180 days.
 - Slack thread replies, edits and deletions are not captured.
 - Teams channel posts, edits and deletions are not captured. If the host sleeps (Render's free plan), messages can arrive late.
 - Disconnecting Outlook erases the stored token. To withdraw consent too, remove the app in your Microsoft account.
 - Google sign-in expires after 7 days while the Google app is in Testing; the app then shows "Reconnect needed".
-- Sign-in from the Android app has not been run on a device. iOS is not set up.
-
+- Sign-in from the Android and iPhone apps has not been run on a device.
 - The feed checks for new items every 5 seconds and shows the latest 50.
 - The web app keeps the sign-in token in browser storage.
 - Sign-in uses the backend's own password hashing (scrypt); there is no password reset.

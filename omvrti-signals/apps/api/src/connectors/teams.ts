@@ -13,6 +13,9 @@ const HOUR = 3600_000;
 const DAY = 24 * HOUR;
 /** Microsoft allows up to three days for chat subscriptions. */
 const SUBSCRIPTION_LIFE = 2 * DAY;
+/** Limits on webhook work; the daily catch-up covers anything dropped. */
+const MAX_PER_CALL = 100;
+const MAX_PENDING = 1000;
 
 type Cursor = { userId?: string; readAt?: number; retryAt?: number };
 type Message = {
@@ -65,7 +68,8 @@ export class TeamsChat extends OAuthConnector {
   protected readonly tokenEndpoint = `${LOGIN}/token`;
 
   private titles = new Map<string, string>();
-  private queue: Promise<void> = Promise.resolve();
+  private queue: Promise<unknown> = Promise.resolve();
+  private pending = 0;
 
   constructor(
     db: Db,
@@ -221,8 +225,15 @@ export class TeamsChat extends OAuthConnector {
    * once; if the server stops first, the daily catch-up picks the message up.
    */
   notify(notifications: Notification[]) {
-    for (const notification of notifications) {
-      this.queue = this.queue.then(() => this.handle(notification)).catch(this.onError);
+    // Anyone can post to the webhook, so only well-formed entries are queued, and not without limit.
+    for (const notification of notifications.slice(0, MAX_PER_CALL)) {
+      if (typeof notification?.subscriptionId !== "string" || typeof notification.clientState !== "string") continue;
+      if (this.pending >= MAX_PENDING) return;
+      this.pending++;
+      this.queue = this.queue
+        .then(() => this.handle(notification))
+        .catch(this.onError)
+        .finally(() => this.pending--);
     }
   }
 

@@ -89,3 +89,41 @@ test("users cannot see each other's data, and the feed pages", async () => {
   const ids = [...first.items, ...second.items].map((i: { id: string }) => i.id);
   assert.equal(new Set(ids).size, 3);
 });
+
+test("Android calls: stored once each, only while connected", async () => {
+  const token = await register("phone-calls@example.com");
+  const calls = [
+    { number: "+91 98100 00000", name: "Ravi", type: 1, startedAt: Date.now() - 60_000, seconds: 200 },
+    { number: "", type: 3, startedAt: Date.now() - 30_000, seconds: 0 },
+  ];
+  const send = () => call("POST", "/api/signals/android_voice/calls", token, { calls });
+  assert.equal((await send()).statusCode, 409);
+  await call("POST", "/api/signals/android_voice/connect", token, {});
+  assert.deepEqual((await send()).json(), { stored: 2 });
+  assert.deepEqual((await send()).json(), { stored: 0 });
+  const items = (await call("GET", "/api/items", token)).json().items;
+  assert.deepEqual(items.map((i: any) => [i.title, i.snippet]), [
+    ["Missed call from an unknown number", ""],
+    ["Incoming call from Ravi", "+91 98100 00000 · 3 min 20 s"],
+  ]);
+  await call("POST", "/api/signals/android_voice/disconnect", token, {});
+  assert.equal((await send()).statusCode, 409);
+});
+
+test("unexpected errors do not reveal internals", async () => {
+  const broken = await buildApp({
+    db: { ...db, query: async () => { throw new Error("relation \"users\" does not exist"); } },
+    jwtSecret: "test-secret-test-secret-test-secret",
+  });
+  const res = await broken.inject({ method: "POST", url: "/api/auth/login", payload: { email: "a@example.com", password: "test-password-1" } });
+  assert.equal(res.statusCode, 500);
+  assert.equal(res.json().message, "Something went wrong");
+  await broken.close();
+});
+
+test("a NUL character in a title does not fail the capture", async () => {
+  const token = await register("nul@example.com");
+  await call("POST", "/api/signals/apple_siri/connect", token, {});
+  const res = await call("POST", "/api/signals/apple_siri/notes", token, { title: "a\u0000b", text: "c\u0000d" });
+  assert.equal(res.statusCode, 201, res.body);
+});

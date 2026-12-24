@@ -4,6 +4,7 @@ import { Capacitor } from "@capacitor/core";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, API_URL, setToken, signedIn, oauthReturn } from "./api";
 import { inTeams, openFromTeams } from "./teams";
+import { callCapture, canReadCalls, sendRecentCalls } from "./calls";
 
 type Signal = { id: string; name: string; category: string; available: boolean; provider?: string; status: string };
 type Item = {
@@ -129,6 +130,16 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
     };
   }, [refresh]);
 
+  // While the app is open, new calls are sent as often as the other sources are checked.
+  const phoneConnected = signals.some((s) => s.id === "android_voice" && s.status === "connected");
+  useEffect(() => {
+    if (!phoneConnected || !canReadCalls()) return;
+    const timer = setInterval(() => {
+      if (callCapture.on()) void sendRecentCalls().catch(() => {});
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [phoneConnected]);
+
   const name = (id: string) => signals.find((s) => s.id === id)?.name ?? id;
 
   return (
@@ -184,6 +195,7 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
   const [ingestToken, setIngestToken] = useState("");
   const [leaving, setLeaving] = useState(false);
   const [inBrowser, setInBrowser] = useState(false);
+  const [askPassword, setAskPassword] = useState(false);
   const [error, setError] = useState("");
   const connected = signal.status === "connected";
   const expired = signal.status === "needs_reconnect";
@@ -203,7 +215,8 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
     run(async () => {
       const app = Capacitor.isNativePlatform();
       const result = await api(`/signals/${signal.id}/connect`, { app });
-      if (!result.authUrl) setIngestToken(result.ingestToken);
+      if (result.needsPassword) setAskPassword(true);
+      else if (!result.authUrl) setIngestToken(result.ingestToken);
       // Google refuses to sign in inside an app's own screen, so use the phone's browser.
       else if (app) await Browser.open({ url: result.authUrl });
       else if (inTeams) {
@@ -213,9 +226,35 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
     });
   const disconnect = (deleteData: boolean) =>
     run(async () => {
+      if (signal.id === "android_voice") {
+        callCapture.set(false);
+        setCalls("");
+      }
       await api(`/signals/${signal.id}/disconnect`, { deleteData });
       setLeaving(false);
       setIngestToken("");
+    });
+
+  const [warning, setWarning] = useState("");
+  function addPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    void run(async () => {
+      const result = await api<{ warning: string | null }>("/signals/apple_mail/credentials", {
+        email: String(data.get("email")),
+        password: String(data.get("password")),
+      });
+      setWarning(result.warning ?? "");
+      setAskPassword(false);
+    });
+  }
+
+  const [calls, setCalls] = useState("");
+  const captureCalls = () =>
+    run(async () => {
+      const added = await sendRecentCalls();
+      callCapture.set(true);
+      setCalls(`Call capture is on. ${added} new ${added === 1 ? "call" : "calls"} from the past day.`);
     });
 
   function addNote(event: FormEvent<HTMLFormElement>) {
@@ -248,11 +287,32 @@ function SignalCard({ signal, onChange }: { signal: Signal; onChange: () => Prom
       {inBrowser && !connected && (
         <p className="muted">Finish in your browser, signing in with this same Omvrti account.</p>
       )}
+      {askPassword && !connected && (
+        <form onSubmit={addPassword}>
+          <label>iCloud email address<input name="email" type="email" required autoComplete="off" /></label>
+          <label>App-specific password<input name="password" type="password" required autoComplete="off" /></label>
+          <small>
+            Create one at account.apple.com under Sign-In and Security, App-Specific Passwords. Do not use your Apple
+            Account password. You can revoke it there at any time.
+          </small>
+          <div className="row">
+            <button>Connect Apple Mail</button>
+            <button type="button" className="link" onClick={() => setAskPassword(false)}>Cancel</button>
+          </div>
+        </form>
+      )}
+      {warning && <p className="error">{warning}</p>}
       {connected && takesNotes && (
         <form onSubmit={addNote} className="row">
           <input name="text" placeholder="Type or dictate a note" aria-label="Note" maxLength={5000} required />
           <button>Save</button>
         </form>
+      )}
+      {connected && signal.id === "android_voice" && canReadCalls() && (
+        <>
+          <button onClick={captureCalls}>Capture my call log</button>
+          <small>{calls || "Numbers, names, times and durations are saved. Calls are sent while this app is open."}</small>
+        </>
       )}
       {ingestToken && (
         <details>

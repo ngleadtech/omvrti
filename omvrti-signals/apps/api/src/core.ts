@@ -1,6 +1,7 @@
 // Shared business logic. The REST API uses it now; the MCP server for Glean
 // should call these same functions. Every query is scoped to one user.
 import { randomUUID } from "node:crypto";
+import type { AppleMail } from "./connectors/applemail.js";
 import type { OAuthConnector } from "./connectors/oauth.js";
 import type { Db } from "./db.js";
 import { hashToken, newIngestToken } from "./security.js";
@@ -77,26 +78,32 @@ export async function disconnectSignal(db: Db, userId: string, signalId: string,
   return { status: "disconnected" };
 }
 
-const connectorFor = (connectors: OAuthConnector[], signalId: string) =>
+/** Every connector: OAuth providers, plus Apple Mail, which takes a password instead. */
+export type Connector = OAuthConnector | AppleMail;
+
+const connectorFor = (connectors: Connector[], signalId: string) =>
   connectors.find((c) => c.signals.includes(signalId));
 
-/** Connects a voice signal at once, or returns the provider's sign-in link. */
+/** Connects a voice signal at once; otherwise says how the person signs in to the provider. */
 export async function startConnect(
   db: Db,
-  connectors: OAuthConnector[],
+  connectors: Connector[],
   userId: string,
   signalId: string,
   fromApp = false,
 ) {
   const connector = connectorFor(connectors, signalId);
-  if (connector) return { authUrl: connector.authUrl(userId, signalId, fromApp) };
+  if (connector) {
+    if ("authUrl" in connector) return { authUrl: connector.authUrl(userId, signalId, fromApp) };
+    return { needsPassword: true };
+  }
   if (findSignal(signalId)?.provider) throw new AppError(409, "That sign-in is not set up on the server yet");
   return connectSignal(db, userId, signalId);
 }
 
 export async function disconnect(
   db: Db,
-  connectors: OAuthConnector[],
+  connectors: Connector[],
   userId: string,
   signalId: string,
   deleteData: boolean,
@@ -119,6 +126,8 @@ export async function captureItem(
   );
   if (!connection) throw new AppError(409, "That signal is not connected");
 
+  // PostgreSQL text cannot hold NUL, and one bad message must not stall a whole sync.
+  const clean = (text: string) => text.replaceAll("\u0000", "");
   const rows = await db.query(
     `insert into items (user_id, connection_id, source_id, kind, occurred_at, title, snippet, starts_at, body)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -131,14 +140,14 @@ export async function captureItem(
     [
       userId,
       connection.id,
-      item.sourceId ?? randomUUID(),
+      clean(item.sourceId ?? randomUUID()),
       item.kind,
       item.occurredAt ? new Date(item.occurredAt) : new Date(),
-      item.title.slice(0, 200),
-      (item.snippet ?? "").slice(0, 500),
+      clean(item.title).slice(0, 200),
+      clean(item.snippet ?? "").slice(0, 500),
       item.startsAt ? new Date(item.startsAt) : null,
-      // PostgreSQL text cannot hold NUL characters; the cap guards against enormous messages.
-      item.body?.replaceAll("\u0000", "").slice(0, MAX_BODY) || null,
+      // The cap guards against enormous messages.
+      clean(item.body ?? "").slice(0, MAX_BODY) || null,
     ],
   );
   return { stored: rows.length === 1 };

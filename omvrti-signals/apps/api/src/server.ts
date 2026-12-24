@@ -1,11 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { buildApp } from "./app.js";
+import { AppleMail } from "./connectors/applemail.js";
 import { GoogleCalendar } from "./connectors/google.js";
 import { MicrosoftOutlook } from "./connectors/microsoft.js";
 import { SlackMessages } from "./connectors/slack.js";
 import { TeamsChat } from "./connectors/teams.js";
-import type { OAuthConfig, OAuthConnector } from "./connectors/oauth.js";
+import type { OAuthConfig } from "./connectors/oauth.js";
+import type { Connector } from "./core.js";
 import { openDb } from "./db.js";
 
 try {
@@ -40,7 +42,11 @@ function oauthConfig(provider: "google" | "microsoft" | "slack"): OAuthConfig | 
   };
 }
 
-const connectors: OAuthConnector[] = [];
+const connectors: Connector[] = [];
+// Apple Mail needs no developer registration, only the key that encrypts stored passwords.
+if (/^[0-9a-f]{64}$/i.test(env.TOKEN_ENCRYPTION_KEY ?? "")) {
+  connectors.push(new AppleMail(db, Buffer.from(env.TOKEN_ENCRYPTION_KEY!, "hex")));
+}
 const googleConfig = oauthConfig("google");
 if (googleConfig) connectors.push(new GoogleCalendar(db, googleConfig));
 const microsoftConfig = oauthConfig("microsoft");
@@ -60,7 +66,8 @@ const app = await buildApp({
   jwtSecret: env.JWT_SECRET || randomBytes(32).toString("hex"),
   corsOrigins: (env.CORS_ORIGINS || "http://localhost:5173,capacitor://localhost,https://localhost").split(","),
   logger: true,
-  trustProxyHops: Number(env.TRUST_PROXY_HOPS || 0),
+  // Without this every caller behind the host's proxy would share one rate limit.
+  trustProxyHops: Number(env.TRUST_PROXY_HOPS || (env.RENDER ? 1 : 0)),
 });
 
 await app.listen({ port: Number(env.PORT || 3000), host: "0.0.0.0" });

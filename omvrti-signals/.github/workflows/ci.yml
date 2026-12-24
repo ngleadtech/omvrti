@@ -1,7 +1,23 @@
-name: CI
-on: [push, pull_request]
+# GitHub only runs workflows from the repository's top folder. This project lives in the
+# omvrti-signals/ subfolder, so this file belongs at ../.github/workflows/omvrti-signals.yml
+name: Omvrti Signals
+
+on:
+  push:
+    paths: ["omvrti-signals/**", ".github/workflows/omvrti-signals.yml"]
+  pull_request:
+    paths: ["omvrti-signals/**", ".github/workflows/omvrti-signals.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: omvrti-signals
+
 jobs:
-  check:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -9,7 +25,55 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: omvrti-signals/package-lock.json
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: omvrti-signals/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - run: npm run build
+        env:
+          VITE_API_URL: https://omvrti-signals.onrender.com
+      - run: npx cap sync android
+        working-directory: omvrti-signals/apps/web
+      - run: ./gradlew assembleDebug
+        working-directory: omvrti-signals/apps/web/android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omvrti-signals-debug-apk
+          path: omvrti-signals/apps/web/android/app/build/outputs/apk/debug/app-debug.apk
+
+  # Mac runners use up free minutes quickly, so this one is started by hand (Actions > Run workflow).
+  ios:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26 # Capacitor 8 needs Xcode 26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: omvrti-signals/package-lock.json
+      - run: npm ci
+      - run: npm run build
+        env:
+          VITE_API_URL: https://omvrti-signals.onrender.com
+      - run: npx cap sync ios
+        working-directory: omvrti-signals/apps/web
+      - run: xcodebuild -project App.xcodeproj -scheme App -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+        working-directory: omvrti-signals/apps/web/ios/App

@@ -5,8 +5,9 @@ import jwt from "@fastify/jwt";
 import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyRequest } from "fastify";
-import { AppError, captureItem, disconnect, getItem, listItems, listSignals, startConnect } from "./core.js";
-import { signalInState, startedInApp, type OAuthConnector } from "./connectors/oauth.js";
+import { AppError, captureItem, disconnect, getItem, listItems, listSignals, startConnect, type Connector } from "./core.js";
+import { AppleMail } from "./connectors/applemail.js";
+import { OAuthConnector, signalInState, startedInApp } from "./connectors/oauth.js";
 import { TeamsChat, type Notification } from "./connectors/teams.js";
 import type { Db } from "./db.js";
 import { registerMcp } from "./mcp.js";
@@ -45,6 +46,43 @@ const toItem = (n: Note) => ({
   occurredAt: n.occurredAt,
 });
 
+const phoneCalls = {
+  type: "object",
+  required: ["calls"],
+  properties: {
+    calls: {
+      type: "array",
+      maxItems: 200,
+      items: {
+        type: "object",
+        required: ["type", "startedAt", "seconds"],
+        properties: {
+          number: { type: "string", maxLength: 200 },
+          name: { type: "string", maxLength: 200 },
+          type: { type: "integer" },
+          startedAt: { type: "integer", minimum: 0, maximum: 4_102_444_800_000 },
+          seconds: { type: "integer", minimum: 0 },
+        },
+      },
+    },
+  },
+};
+
+type PhoneCall = { number?: string; name?: string; type: number; startedAt: number; seconds: number };
+/** Android's call types. */
+const CALL_TYPES: Record<number, string> = { 1: "Incoming call from", 2: "Outgoing call to", 3: "Missed call from", 5: "Declined call from" };
+
+function callItem({ number = "", name = "", type, startedAt, seconds }: PhoneCall) {
+  const length = seconds >= 60 ? `${Math.floor(seconds / 60)} min ${seconds % 60} s` : `${seconds} s`;
+  return {
+    kind: "call",
+    sourceId: `call:${startedAt}:${number}`,
+    title: `${CALL_TYPES[type] ?? "Call with"} ${name || number || "an unknown number"}`,
+    snippet: [name ? number : "", seconds ? length : ""].filter(Boolean).join(" · "),
+    occurredAt: new Date(startedAt).toISOString(),
+  };
+}
+
 export interface Options {
   db: Db;
   jwtSecret: string;
@@ -52,7 +90,7 @@ export interface Options {
   logger?: boolean;
   trustProxyHops?: number;
   /** Providers that have credentials configured. */
-  connectors?: OAuthConnector[];
+  connectors?: Connector[];
   /** Where the browser returns after a provider sign-in. */
   appUrl?: string;
 }
@@ -63,6 +101,13 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
     logger: logger && {
       serializers: { req: (r: { method: string; url: string }) => ({ method: r.method, url: r.url.split("?")[0] }) },
     }, bodyLimit: 64 * 1024, trustProxy: (_address: string, hop: number) => hop < trustProxyHops });
+  // Messages written for people are passed on; unexpected errors are logged, not shown.
+  app.setErrorHandler((error: Error & { statusCode?: number }, req, reply) => {
+    const status = error.statusCode ?? 500;
+    if (status >= 500) req.log.error(error);
+    const message = status >= 500 && !(error instanceof AppError) ? "Something went wrong" : error.message;
+    return reply.code(status).send({ statusCode: status, message });
+  });
   await app.register(cors, { origin: corsOrigins });
   await app.register(jwt, { secret: jwtSecret, sign: { expiresIn: "7d" } });
   await app.register(rateLimit, { max: 300, timeWindow: "1 minute" });
@@ -179,7 +224,7 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
     async (req) => {
       const user = await userId(req);
       // Outlook and Teams share Microsoft's sign-in, so the signal picks between them.
-      const ofProvider = connectors.filter((c) => c.provider === req.params.provider);
+      const ofProvider = connectors.filter((c) => c instanceof OAuthConnector && c.provider === req.params.provider) as OAuthConnector[];
       const connector = ofProvider.find((c) => c.signals.includes(signalInState(req.body.state))) ?? ofProvider[0];
       if (!connector) throw new AppError(409, "That sign-in is not set up on the server yet");
       return connector.complete(user, req.body.code, req.body.state);
@@ -195,11 +240,36 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
       async (req, reply) => {
         const { validationToken } = req.query;
         if (validationToken !== undefined) return reply.type("text/plain; charset=utf-8").send(validationToken);
-        teams.notify(Array.isArray(req.body?.value) ? req.body.value.filter(Boolean) : []);
+        teams.notify(Array.isArray(req.body?.value) ? req.body.value : []);
         return reply.code(202).send();
       },
     );
   }
+
+  // Apple Mail: the app-specific password comes from the signed-in person's own screen.
+  app.post<{ Body: { email: string; password: string } }>(
+    "/api/signals/apple_mail/credentials",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["email", "password"],
+          properties: {
+            email: { type: "string", pattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", maxLength: 200 },
+            password: { type: "string", minLength: 8, maxLength: 100 },
+          },
+        },
+      },
+      // Keeps this server from being used to guess passwords at Apple.
+      config: { rateLimit: { max: 5, timeWindow: "1 minute" } },
+    },
+    async (req) => {
+      const user = await userId(req);
+      const mail = connectors.find((c) => c instanceof AppleMail);
+      if (!mail) throw new AppError(409, "Apple Mail is not set up on the server yet");
+      return mail.connectPassword(user, req.body.email, req.body.password);
+    },
+  );
 
   app.post<{ Params: { id: string }; Body: { deleteData?: boolean } }>(
     "/api/signals/:id/disconnect",
@@ -222,6 +292,20 @@ export async function buildApp({ db, jwtSecret, corsOrigins = [], logger = false
         throw new AppError(404, "That signal does not take notes");
       }
       return reply.code(201).send(await captureItem(db, user, req.params.id, toItem(req.body)));
+    },
+  );
+
+  // Recent calls read by the Android app. Sending the same call again changes nothing.
+  app.post<{ Body: { calls: PhoneCall[] } }>(
+    "/api/signals/android_voice/calls",
+    { schema: { body: phoneCalls } },
+    async (req) => {
+      const user = await userId(req);
+      let stored = 0;
+      for (const call of req.body.calls) {
+        if ((await captureItem(db, user, "android_voice", callItem(call))).stored) stored++;
+      }
+      return { stored };
     },
   );
 

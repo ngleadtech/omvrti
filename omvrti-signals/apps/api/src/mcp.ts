@@ -4,8 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import type { OAuthConnector } from "./connectors/oauth.js";
-import { AppError, audit, disconnect, getItem, listItems, listSignals, startConnect } from "./core.js";
+import { AppError, audit, disconnect, getItem, listItems, listSignals, startConnect, type Connector } from "./core.js";
 import type { Db } from "./db.js";
 import { hashToken, newIngestToken } from "./security.js";
 import { findSignal, SIGNALS } from "./signals.js";
@@ -15,7 +14,7 @@ const expiry = (createdAt: string | Date) => new Date(new Date(createdAt).getTim
 
 interface Options {
   db: Db;
-  connectors: OAuthConnector[];
+  connectors: Connector[];
   appUrl: string;
   signedInUser: (req: FastifyRequest) => Promise<string>;
 }
@@ -87,6 +86,10 @@ function server(userId: string, { db, connectors, appUrl }: Options) {
         return reply("connect_signal", { message: `Connect this signal in the app: ${appUrl || "open Omvrti Signals"}` });
       }
       const result = await startConnect(db, connectors, userId, signal);
+      // An assistant must never handle a password.
+      if (!("authUrl" in result)) {
+        return reply("connect_signal", { message: `Connect this signal in the app: ${appUrl || "open Omvrti Signals"}` });
+      }
       return reply("connect_signal", {
         ...result,
         message: "Open this link within 10 minutes, then sign in to Omvrti Signals with the same account.",

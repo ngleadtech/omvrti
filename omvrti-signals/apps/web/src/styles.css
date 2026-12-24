@@ -11,6 +11,8 @@ nav button[aria-pressed="true"] { background: #2563eb; border-color: #2563eb; co
 .card p.body { white-space: pre-wrap; max-height: 20rem; overflow: auto; }
 .card button.link { justify-self: start; }
 label { display: grid; gap: 4px; }
+.card form { display: grid; gap: 8px; }
+.card form.row { display: flex; }
 input { font: inherit; padding: 8px; border: 1px solid #8888; border-radius: 8px; min-width: 0; flex: 1; }
 button { font: inherit; padding: 8px 14px; border: 1px solid #8888; border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
 button.link { border: 0; color: #3b82f6; padding: 4px; }

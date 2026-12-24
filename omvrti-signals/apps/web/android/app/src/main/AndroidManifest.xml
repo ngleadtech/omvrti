@@ -46,4 +46,6 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Asked for only when the person turns on call capture. -->
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
 </manifest>

@@ -2,6 +2,8 @@
 export const API_URL: string = import.meta.env.VITE_API_URL ?? "";
 
 const KEY = "omvrti-token";
+/** Whether this phone sends its call log. It belongs to one sign-in. */
+export const CALLS_KEY = "omvrti-call-log";
 let token = read();
 
 function read(): string | null {
@@ -39,6 +41,8 @@ export const oauthReturn = {
 export function setToken(value: string | null) {
   token = value;
   try {
+    // Another person signing in on this phone must turn call capture on for themselves.
+    localStorage.removeItem(CALLS_KEY);
     if (value) localStorage.setItem(KEY, value);
     else localStorage.removeItem(KEY);
   } catch {
