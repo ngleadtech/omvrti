@@ -2,14 +2,26 @@
 
 An MVP that captures calendar events, email, messages, phone calls and voice notes into one database: accounts (up to 100), connect and disconnect, and a captured-items feed, in the browser, on Android and iPhone, in Microsoft Teams and through an AI assistant.
 
-## Run it (Node 20.19 or newer)
+## Try it without installing
+
+Open https://omvrti-signals.onrender.com and sign in with the account you were given. The first load can take a minute, because the free server sleeps when idle. New registrations are by invitation.
+
+## Run it on your computer
+
+You need Git and Node.js 22.
 
 ```bash
+git clone https://github.com/ngleadtech/omvrti.git
+cd omvrti/omvrti-signals
 npm install
 npm run setup       # once: creates .env with random keys
 npm run dev:api     # terminal 1, http://localhost:3000
-npm run dev:web     # terminal 2, open http://localhost:5173
+npm run dev:web     # terminal 2, in the same folder
 ```
+
+Open http://localhost:5173 and register any email address with a password of at least 10 characters. Anyone can register on a local copy.
+
+Without provider keys you can still use voice notes (**Apple Siri voice notes** or **Android calls and voice notes**) and Apple Mail. The other signals need the settings below. Teams chat also needs a public HTTPS address.
 
 For Google Calendar, paste your OAuth client ID and secret into `.env` and restart the API. The Google Cloud client is a **Web application** with the redirect address `http://localhost:3000/api/oauth/google/callback`.
 
@@ -27,15 +39,15 @@ Checks: `npm test` and `npm run typecheck`. To test against a PostgreSQL server,
 | --- | --- | --- |
 | Google Calendar | Pushed by Google on a public address, with a check every 30 seconds as backup | Polling works; push tried only against a simulated Google |
 | Outlook email, Outlook Calendar | Pushed by Microsoft on a public address, with a check every 30 seconds as backup; email keeps the full text | Polling works; push and full text not yet tried live |
-| Slack | Pushed by Slack when a signing secret is set; otherwise checked every 30 seconds | Polling works; push tried only against a simulated Slack |
+| Slack | Pushed by Slack when a signing secret is set; otherwise checked every 30 seconds | Works, including push |
 | Microsoft Teams chats and channels | Microsoft notifies the server | Simulator only |
 | Apple Mail (iCloud) | Checked every 60 seconds with an app-specific password; keeps the full text | Simulator only |
 | Apple Siri (substitute) | Notes typed or dictated in the app, or sent by an Apple Shortcut | Shortcut not yet tested |
-| Android phone | Call log, read by the Android app; also voice notes | Not yet tested on a phone |
+| Android phone | Call log, read by the Android app; also voice notes | Call log and notes work on a phone; audio recording not yet tried on it |
 | Web app, Teams tab | Same React screens | Works |
 | MCP server | For Glean and other assistants | Works with MCP Inspector; not connected to Glean |
-| Android app | Capacitor | Not yet tested on a phone |
-| iPhone app | Capacitor | Project generated; not yet built in Xcode |
+| Android app | Capacitor | Works on a phone; audio recording not yet tried |
+| iPhone app | Capacitor | Not tested on an iPhone |
 | iPhone call history | iOS gives apps no access to it | Not possible |
 
 ## Apple Mail
@@ -137,15 +149,6 @@ npx cap open ios
 
 In Xcode: select the **App** target, **Signing & Capabilities**, choose your Apple ID as the **Team** (a free Personal Team works; change the bundle identifier if Xcode says it is taken). Plug in the iPhone, pick it as the destination and press Run. The first time, turn on **Developer Mode** (Settings > Privacy & Security) and trust your developer certificate (Settings > General > VPN & Device Management). An app signed with a free account stops opening after 7 days; run it again from Xcode to renew it.
 
-## CI
-
-`.github/workflows/ci.yml` runs the checks and tests, builds a debug APK, and can compile the iPhone app. GitHub runs workflows only from the repository's top folder, so move it there once:
-
-```bash
-mkdir -p ../.github/workflows
-mv .github/workflows/ci.yml ../.github/workflows/omvrti-signals.yml
-```
-
 ## Layout
 
 - `apps/api/src/core.ts` - shared logic; every connector stores data through `captureItem`
@@ -199,7 +202,7 @@ Request and response examples are in [API.md](API.md). The endpoints clients cal
 - Teams channel messages are captured only when `TEAMS_CHANNELS` is on (see above). Edits and deletions are not captured. If the host sleeps (Render's free plan), messages can arrive late.
 - Disconnecting Outlook erases the stored token. To withdraw consent too, remove the app in your Microsoft account.
 - Google sign-in expires after 7 days while the Google app is in Testing; the app then shows "Reconnect needed".
-- Sign-in from the Android and iPhone apps has not been run on a device.
+- Sign-in from the iPhone app has not been run on a device.
 - The feed checks for new items every 5 seconds and shows the latest 50.
 - The web app keeps the sign-in token in browser storage.
 - Sign-in uses the backend's own password hashing (scrypt); there is no password reset.
